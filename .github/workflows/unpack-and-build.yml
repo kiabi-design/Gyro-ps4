@@ -1,0 +1,41 @@
+name: Unpack and Build PKG
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Unpack archive
+        run: |
+          mkdir -p extracted
+          unzip -q "gyro-aim-pkg-source.zip" -d extracted
+          if [ -d "extracted/gyro-aim-pkg-source" ]; then
+            mv extracted/gyro-aim-pkg-source/* extracted/
+            mv extracted/gyro-aim-pkg-source/.[!.]* extracted/ 2>/dev/null || true
+            rmdir extracted/gyro-aim-pkg-source
+          fi
+          ls -la extracted
+          ls -la extracted/.github/workflows || true
+
+      - name: Run build from unpacked project
+        run: |
+          cd extracted
+          # Посмотрите, что именно написано в workflow внутри архива и в README_PKG.md / Makefile,
+          # и перенесите оттуда нужные команды сборки (make / pkgbuild / productbuild).
+          cat README_PKG.md || true
+          if [ -f "Makefile" ]; then
+            make
+          fi
+
+      - name: Upload PKG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gyro-aim-pkg
+          path: extracted/**/*.pkg

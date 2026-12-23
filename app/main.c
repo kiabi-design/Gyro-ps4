@@ -10,9 +10,13 @@
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 #include <orbis/SystemService.h>
-#include "jailbreak.h"
 #include "config.h"
 #include "font.h"
+
+/* ps4-libjbc: its headers clash with the SDK's pid_t, so declare what we use. cred is opaque. */
+int jbc_get_cred(void *cred);
+int jbc_jailbreak_cred(void *cred);
+int jbc_set_cred(void *cred);
 
 #define GH "/data/GoldHEN"
 #define CFG GH "/gyroaim.ini"
@@ -262,10 +266,10 @@ static void copy_prx(void) {
 
 int main(void) {
     /* leave the app sandbox so /user/app and /data/GoldHEN are reachable */
-    struct jbc_cred cred;
-    jbc_get_cred(&cred);
-    jbc_jailbreak_cred(&cred);
-    jbc_set_cred(&cred);
+    static uint64_t cred[64]; /* larger than struct jbc_cred */
+    jbc_get_cred(cred);
+    jbc_jailbreak_cred(cred);
+    jbc_set_cred(cred);
     DIR *probe = opendir("/user/app");
     bool jail = probe != NULL;
     if (probe) closedir(probe);

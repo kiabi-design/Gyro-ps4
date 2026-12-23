@@ -17,8 +17,8 @@
 #include "certs.h"
 
 #define API "https://api.github.com/repos/kiabi-design/Gyro-ps4/releases/latest"
-#define DIR_PKG "/data/pkg"
-#define PKG DIR_PKG "/GyroAim.pkg"
+/* Temporary: the installer needs a file; it is removed on the next start. */
+#define PKG "/data/GoldHEN/gyro_update.pkg"
 #define CONTENT_ID "IV0000-GYRO00001_00-GYROAIM000000000"
 
 volatile int up_state, up_percent, up_error;
@@ -112,8 +112,10 @@ static void *check_thread(void *arg) {
     return arg;
 }
 
+void up_cleanup(void) { remove(PKG); remove(PKG ".part"); }
+
 static bool install(void) {
-    mkdir(DIR_PKG, 0777);
+    mkdir("/data/GoldHEN", 0777);
     FILE *f = fopen(PKG ".part", "wb");
     if (!f) { up_error = -2; return false; }
     bool ok = get(url, f, NULL, 0);
@@ -156,7 +158,10 @@ static bool install(void) {
     return true;
 }
 static void *install_thread(void *arg) {
-    if (!install()) up_state = UP_FAILED; /* success stays UP_INSTALLING */
+    if (!install()) { /* success stays UP_INSTALLING */
+        up_cleanup();
+        up_state = UP_FAILED;
+    }
     return arg;
 }
 

@@ -267,11 +267,11 @@ static void draw_popup(void) {
     panel(460, 340, 1000, 340, 24, 0xFF38C0FF, 0xFF0A1838);
     snprintf(b, sizeof b, "%s %s", T("Update available:", "Доступно обновление:"), up_version);
     if (up_state == UP_DOWNLOADING || up_state == UP_FAILED) up_text(b, sizeof b);
-    if (up_state == UP_INSTALLING) snprintf(b, sizeof b, "%s", T("Installing, check notifications", "Установка, смотрите уведомления"));
+    if (up_state == UP_INSTALLING) snprintf(b, sizeof b, "%s", T("Installing, the app will close", "Установка, приложение закроется"));
     text(500, 380, b, 0, 0xFFFFFFFF, 1440);
-    if (up_state == UP_INSTALLING) text(500, 450, T("Then close and reopen the app", "Затем закройте и снова откройте приложение"), 0, 0xFFD0DCF0, 1440);
-    if (up_state == UP_FAILED) text(500, 450, T("Manual: Package Installer, /data/pkg", "Вручную: Package Installer, /data/pkg"), 0, 0xFFD0DCF0, 1440);
-    text(500, 590, up_state == UP_AVAILABLE ? T("✕ Install     ○ Later", "✕ Установить     ○ Позже") : up_state == UP_DOWNLOADING ? T("Please wait", "Подождите") : T("○ Close", "○ Закрыть"), 0, 0xFF60D0FF, 1440);
+    if (up_state == UP_INSTALLING) text(500, 450, T("Reopen it after the notification", "Откройте после уведомления"), 0, 0xFFD0DCF0, 1440);
+    if (up_state == UP_FAILED) text(500, 450, T("Install the PKG from the GitHub release", "Установите PKG из релиза на GitHub"), 0, 0xFFD0DCF0, 1440);
+    text(500, 590, up_state == UP_INSTALLING ? "" : up_state == UP_AVAILABLE ? T("✕ Install     ○ Later", "✕ Установить     ○ Позже") : up_state == UP_DOWNLOADING ? T("Please wait", "Подождите") : T("○ Close", "○ Закрыть"), 0, 0xFF60D0FF, 1440);
 }
 static void draw_settings(void) {
     char hold[24];
@@ -400,6 +400,8 @@ int main(void) {
     /* leave the app sandbox so /user/app and /data/GoldHEN are reachable */
     static uint64_t cred[64]; /* larger than struct jbc_cred */
     jbc_get_cred(cred);
+    static uint64_t sandbox[64];
+    memcpy(sandbox, cred, sizeof cred); /* restored before the app exits */
     jbc_jailbreak_cred(cred);
     jbc_set_cred(cred);
     DIR *probe = opendir("/user/app");
@@ -429,6 +431,7 @@ int main(void) {
     if (!back) return 1;
     bool edit = false, popup = false, offered = false;
     int seen_state = -1, seen_percent = -1;
+    up_cleanup();
     if (strcmp(APP_VERSION, "0.0")) up_check(); /* dev builds do not nag */
     const char *msg = !jail ? T("No GoldHEN access", "Нет доступа GoldHEN")
                     : installed ? T("Plugin installed", "Плагин установлен") : T("Plugin copy FAILED", "Плагин НЕ скопирован");
@@ -513,5 +516,11 @@ int main(void) {
         sceVideoOutSubmitFlip(video, buf, 1, 0);
         while (sceVideoOutIsFlipPending(video) > 0) sceKernelUsleep(2000);
         buf ^= 1;
+        if (up_state == UP_INSTALLING) { /* the system installs; get out of its way */
+            sceKernelUsleep(3000000);
+            jbc_set_cred(sandbox);
+            sceSystemServiceLoadExec("exit", NULL);
+            for (;;) sceKernelUsleep(100000);
+        }
     }
 }

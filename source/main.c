@@ -18,9 +18,11 @@
 #include "config.h"
 #include "gyro.h"
 #include "pad.h"
+#include "platform.h"
 
 void menu_init(const char* title_id);
 bool menu_step(ScePadData* pData);
+bool menu_enabled(void);
 void overlay_load(void);
 void overlay_unload(void);
 
@@ -42,13 +44,25 @@ static bool file_exists(const char* path) {
     return stat(path, &st) == 0;
 }
 
+/* State is global, so only one pad drives it; free it after 2 s of silence. */
+static bool owns(int32_t handle, const ScePadData* d) {
+    static int32_t owner = -1;
+    static uint64_t seen;
+    uint64_t now = platform_time_us();
+    if (!d->connected) return false;
+    if (handle != owner && owner != -1 && now - seen < 2000000) return false;
+    owner = handle;
+    seen = now;
+    return true;
+}
+
 int32_t scePadRead_hook(int32_t handle, ScePadData* pData, int32_t num) {
     int ret = scePadReadExt(handle, pData, num);
     if (ret <= 0) {
         return ret;
     }
     for (int i = 0; i < ret; i++) {
-        if (!menu_step(&pData[i])) gyro_process_sample(handle, &pData[i]);
+        if (owns(handle, &pData[i]) && !menu_step(&pData[i])) gyro_process_sample(handle, &pData[i]);
     }
     return ret;
 }
@@ -58,7 +72,7 @@ int32_t scePadReadState_hook(int32_t handle, ScePadData* pData) {
     if (ret != 0) {
         return ret;
     }
-    if (!menu_step(pData)) gyro_process_sample(handle, pData);
+    if (owns(handle, pData) && !menu_step(pData)) gyro_process_sample(handle, pData);
     return ret;
 }
 
@@ -119,7 +133,7 @@ s32 attr_public plugin_load(s32 argc, const char* argv[]) {
     }
 
     gyro_state_init(&profile);
-    overlay_load();
+    if (menu_enabled()) overlay_load();
 
     return 0;
 }

@@ -7,6 +7,9 @@
 #include "pad.h"
 #include "platform.h"
 
+uint64_t sceKernelGetProcessTime(void);
+uint64_t platform_time_us(void) { return sceKernelGetProcessTime(); }
+
 void platform_set_lightbar(int32_t handle, uint8_t r, uint8_t g, uint8_t b) {
     ScePadColor color;
     color.r = r;

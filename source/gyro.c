@@ -59,6 +59,7 @@
 #include "gyro_common.h"
 #include "config.h"
 #include "platform.h"
+#include "settings.h"
 
 #define CALIB_SAMPLE_COUNT 500        // accepted stationary samples needed
 // --- Bias estimation (replaces the old drift-correction system) ----------
@@ -100,6 +101,7 @@
 // Tunables: GyroProfile.bias_delta_ema_alpha, .bias_stillness_delta_threshold.
 
 #define STICK_CENTER 128
+#define STICK_PRIORITY 16  /* stick units from rest */
 #define STICK_MIN 0
 #define STICK_MAX 255
 
@@ -149,10 +151,16 @@ static float g_prev_gyro[3] = { 0, 0, 0 };  // previous raw sample, for delta ca
 static bool g_prev_gyro_valid = false;
 static float g_delta_ema[3] = { 0, 0, 0 };  // smoothed |sample-to-sample delta|, per axis
 
-static bool g_runtime_enabled = true;
-static bool g_prev_toggle_held = false;
-
-static int g_touchpad_hold_count = 0;
+/* Durations are real time: games poll the pad anywhere from 30 to 250 Hz. */
+#define CALIB_US         2000000ULL
+#define CALIB_MAX_US    10000000ULL
+#define CALIB_MIN_SAMPLES 60
+#define CALIB_MAX_SPREAD 0.15f    /* rad/s; more than this means it was moved */
+#define TOUCH_HOLD_US    1000000ULL
+#define REST_US          1000000ULL
+#define SAMPLE_US        4000ULL  /* BiasSettleSamples are 4 ms units */
+static uint64_t g_calib_start, g_calib_first, g_touch_since, g_rest_since, g_settle_until;
+static float g_calib_lo[3], g_calib_hi[3];
 static bool g_recal_armed = true;
 
 static LightbarState g_lightbar_state = LB_UNSET;
@@ -171,7 +179,7 @@ static float g_flick_dir_pitch = 0.0f; // detected flick, for rebound detection
 
 // Post-aiming settle delay: prevents post-trigger-release hand settling
 // from being learned as bias. Armed when L2 transitions aiming→not aiming.
-static int g_settle_timer = 0;
+
 
 // Windowed drift accumulator: running sum of (raw - bias) per axis during
 // stationary evaluation. Resets when stillness breaks or settle timer arms.
@@ -239,36 +247,35 @@ static void set_default_gain(float* rates, float* values, int* count) {
 
 void gyro_profile_set_defaults(GyroProfile* profile) {
     profile->enabled = true;
-    profile->dead_zone = 0.02f;
+    profile->dead_zone = DEF_DEAD_ZONE;
     profile->dead_zone_bias = 20;
     profile->dead_zone_bias_ramp_scale = 4.0f;
-    profile->trigger_threshold = 250;
-    profile->activation = 0;
-    profile->gyro_toggle_buttons = 0; /* L3+R3 opens the in-game menu */
+    profile->trigger_threshold = DEF_TRIGGER;
+    profile->activation = DEF_ACTIVATION;
     set_default_gain(profile->gain_rates_h, profile->gain_values_h, &profile->gain_count_h);
-    profile->lowpass_alpha = 0.5f;
+    profile->lowpass_alpha = DEF_LOWPASS;
     // Task 1: damping is now interpolation-based (fraction moved toward
     // zero per sample, not a multiplier). 0.12 ≈ the old *= 0.88 feel.
     profile->damping_factor = 0.12f;
     profile->saturation_strength = 2.0f;
-    profile->invert_x = false;
-    profile->invert_y = false;
-    profile->yaw_from_z = false;
-    profile->yaw_tilt_weight = 0.0f;
+    profile->invert_x = DEF_INVERT_X;
+    profile->invert_y = DEF_INVERT_Y;
+    profile->yaw_from_z = DEF_YAW_FROM_Z;
+    profile->yaw_tilt_weight = DEF_YAW_TILT;
     profile->drift_correction_enabled = true;
-    profile->bias_alpha = 0.01f;
+    profile->bias_alpha = 0.10f;
     profile->bias_max_correction_step = 0.05f;
     profile->bias_stationary_samples = 60;
     profile->bias_delta_ema_alpha = 0.2f;
     profile->bias_stillness_delta_threshold = 0.01f;
     profile->bias_stillness_magnitude_threshold = 0.20f;
     profile->bias_settle_samples = 50;
-    profile->bias_drift_accum_threshold = 0.01f;
+    profile->bias_drift_accum_threshold = 0.04f;
     profile->bias_max_total_deviation = 0.10f;
     profile->sensitivity_h = 1.0f;
     profile->sensitivity_v = 1.0f;
-    profile->flick_mag_threshold = 1.00f;
-    profile->flick_suppression_samples = 12;
+    profile->flick_mag_threshold = DEF_FLICK_THRESHOLD;
+    profile->flick_suppression_samples = DEF_FLICK_SAMPLES;
     profile->flick_suppression_deadzone_scale = 5.0f;
     profile->flick_suppression_gain_cap = 30.0f;
     profile->stick_drift_correction_enabled = true;
@@ -277,8 +284,8 @@ void gyro_profile_set_defaults(GyroProfile* profile) {
     profile->stick_stationary_samples = 60;
     profile->stick_delta_ema_alpha = 0.2f;
     profile->stick_stillness_delta_threshold = 1.0f;
-    profile->stick_max_plausible_drift = 30.0f;
-    profile->stick_center_max_deviation = 40.0f;
+    profile->stick_max_plausible_drift = 12.0f;
+    profile->stick_center_max_deviation = 12.0f;
 }
 
 static int parse_float_list(const char* str, float* out, int max_count) {
@@ -305,40 +312,6 @@ static bool gain_curve_valid(const float* rates, const float* values, int count)
         if (rates[i] <= rates[i - 1]) return false;  // not ascending (or duplicate)
     }
     return true;
-}
-
-static int parse_button_list(const char* str) {
-    if (str == NULL || *str == '\0') return 0;
-    int mask = 0;
-    const char* p = str;
-    char name[32];
-    while (*p) {
-        while (*p == ' ') p++;
-        if (*p == '\0') break;
-        const char* start = p;
-        while (*p && *p != ' ') p++;
-        int len = (int)(p - start);
-        if (len >= (int)sizeof(name)) len = (int)sizeof(name) - 1;
-        memcpy(name, start, len);
-        name[len] = '\0';
-        if (strcmp(name, "L3") == 0) mask |= SCE_PAD_BUTTON_L3;
-        else if (strcmp(name, "R3") == 0) mask |= SCE_PAD_BUTTON_R3;
-        else if (strcmp(name, "OPTIONS") == 0) mask |= SCE_PAD_BUTTON_OPTIONS;
-        else if (strcmp(name, "UP") == 0) mask |= SCE_PAD_BUTTON_UP;
-        else if (strcmp(name, "RIGHT") == 0) mask |= SCE_PAD_BUTTON_RIGHT;
-        else if (strcmp(name, "DOWN") == 0) mask |= SCE_PAD_BUTTON_DOWN;
-        else if (strcmp(name, "LEFT") == 0) mask |= SCE_PAD_BUTTON_LEFT;
-        else if (strcmp(name, "L2") == 0) mask |= SCE_PAD_BUTTON_L2;
-        else if (strcmp(name, "R2") == 0) mask |= SCE_PAD_BUTTON_R2;
-        else if (strcmp(name, "L1") == 0) mask |= SCE_PAD_BUTTON_L1;
-        else if (strcmp(name, "R1") == 0) mask |= SCE_PAD_BUTTON_R1;
-        else if (strcmp(name, "TRIANGLE") == 0) mask |= SCE_PAD_BUTTON_TRIANGLE;
-        else if (strcmp(name, "CIRCLE") == 0) mask |= SCE_PAD_BUTTON_CIRCLE;
-        else if (strcmp(name, "CROSS") == 0) mask |= SCE_PAD_BUTTON_CROSS;
-        else if (strcmp(name, "SQUARE") == 0) mask |= SCE_PAD_BUTTON_SQUARE;
-        else if (strcmp(name, "TOUCH_PAD") == 0) mask |= SCE_PAD_BUTTON_TOUCH_PAD;
-    }
-    return mask;
 }
 
 static void load_gain_curve(ini_table_s* table, const char* section, const char* rates_key,
@@ -369,13 +342,7 @@ static void load_section(ini_table_s* table, const char* section, GyroProfile* p
     ini_table_get_entry_as_float(table, section, "DeadZoneBiasRampScale", &profile->dead_zone_bias_ramp_scale);
     ini_table_get_entry_as_int(table, section, "TriggerThreshold", &profile->trigger_threshold);
     ini_table_get_entry_as_int(table, section, "ActivationMode", &profile->activation);
-    {
-        const char* btns = ini_table_get_entry(table, section, "GyroToggleButtons");
-        if (btns != NULL) {
-            int mask = parse_button_list(btns);
-            if (mask != 0) profile->gyro_toggle_buttons = mask;
-        }
-    }
+    if (profile->activation < 0 || profile->activation > 3) profile->activation = DEF_ACTIVATION;
 
     load_gain_curve(table, section, "GainRates_H", "GainValues_H",
                      profile->gain_rates_h, profile->gain_values_h, &profile->gain_count_h);
@@ -444,9 +411,7 @@ void gyro_state_init(const GyroProfile* profile) {
     g_stationary_timer = 0;
     g_prev_gyro_valid = false;
     memset(g_delta_ema, 0, sizeof(g_delta_ema));
-    g_runtime_enabled = true;
-    g_prev_toggle_held = false;
-    g_touchpad_hold_count = 0;
+    g_calib_first = g_touch_since = g_rest_since = g_settle_until = 0;
     g_recal_armed = true;
     g_lightbar_state = LB_UNSET;
     g_float_stick_x = 0.0f;
@@ -455,7 +420,7 @@ void gyro_state_init(const GyroProfile* profile) {
     g_flick_suppress_timer = 0;
     g_flick_dir_yaw = 0.0f;
     g_flick_dir_pitch = 0.0f;
-    g_settle_timer = 0;
+    g_settle_until = 0;
     memset(g_drift_acc, 0, sizeof(g_drift_acc));
     g_was_aiming = false;
     g_drift_fail_consecutive = 0;
@@ -489,6 +454,7 @@ GyroDebug gyro_get_debug(void) {
 static void start_recalibration(void) {
     g_calibrated = false;
     g_calib_count = 0;
+    g_calib_first = g_rest_since = 0;
     memset(g_calib_sum, 0, sizeof(g_calib_sum));
     memset(g_bias, 0, sizeof(g_bias));
     memset(g_calibrated_bias, 0, sizeof(g_calibrated_bias));
@@ -502,7 +468,7 @@ static void start_recalibration(void) {
     g_flick_suppress_timer = 0;
     g_flick_dir_yaw = 0.0f;
     g_flick_dir_pitch = 0.0f;
-    g_settle_timer = 0;
+    g_settle_until = 0;
     memset(g_drift_acc, 0, sizeof(g_drift_acc));
     g_was_aiming = false;
     g_drift_fail_consecutive = 0;
@@ -747,7 +713,10 @@ static void process_vector(float yaw, float pitch,
 // since that's what the game itself expects as center.
 static void write_stick_uint8(uint8_t* axis, float stick, float center) {
     int phys = (int)(*axis) - (int)lroundf(center);
-    int combined = clamp_int(phys + lroundf(stick), -128, 127);
+    int add = (int)lroundf(stick);
+    /* A deflected stick has priority: gyro may boost it, never fight it. */
+    if ((phys > STICK_PRIORITY && add < 0) || (phys < -STICK_PRIORITY && add > 0)) add = 0;
+    int combined = clamp_int(phys + add, -128, 127);
     *axis = (uint8_t)clamp_int(combined + STICK_CENTER, STICK_MIN, STICK_MAX);
 }
 
@@ -756,27 +725,19 @@ void gyro_process_sample(int32_t handle, ScePadData* pData) {
         return;
     }
 
-    // --- Hotkeys -------------------------------------------------------
-    bool toggle_held = (g_profile.gyro_toggle_buttons != 0) &&
-                        ((pData->buttons & g_profile.gyro_toggle_buttons) == g_profile.gyro_toggle_buttons);
-    if (toggle_held && !g_prev_toggle_held) {
-        g_runtime_enabled = !g_runtime_enabled;
-    }
-    g_prev_toggle_held = toggle_held;
-
-    bool touchpad_held = (pData->buttons & SCE_PAD_BUTTON_TOUCH_PAD) != 0;
-    if (touchpad_held) {
-        g_touchpad_hold_count++;
-        if (g_recal_armed && g_touchpad_hold_count >= RECALIBRATE_HOLD_SAMPLES) {
+    uint64_t now = platform_time_us();
+    if (pData->buttons & SCE_PAD_BUTTON_TOUCH_PAD) {
+        if (!g_touch_since) g_touch_since = now;
+        if (g_recal_armed && now - g_touch_since >= TOUCH_HOLD_US) {
             start_recalibration();
             g_recal_armed = false;
         }
     } else {
-        g_touchpad_hold_count = 0;
+        g_touch_since = 0;
         g_recal_armed = true;
     }
 
-    if (!g_profile.enabled || !g_runtime_enabled) {
+    if (!g_profile.enabled) {
         set_lightbar(handle, LB_INACTIVE);
         g_float_stick_x = 0.0f;
         g_float_stick_y = 0.0f;
@@ -811,20 +772,27 @@ void gyro_process_sample(int32_t handle, ScePadData* pData) {
     // samples even if a few are collected while moving.
     if (!g_calibrated) {
         set_lightbar(handle, LB_CALIBRATING);
-        g_calib_sum[0] += gx;
-        g_calib_sum[1] += gy;
-        g_calib_sum[2] += gz;
+        float v[3] = { gx, gy, gz };
+        if (!g_calib_first) g_calib_first = now;
+        bool moved = false;
+        for (int i = 0; i < 3; i++) {
+            if (g_calib_count == 0 || v[i] < g_calib_lo[i]) g_calib_lo[i] = v[i];
+            if (g_calib_count == 0 || v[i] > g_calib_hi[i]) g_calib_hi[i] = v[i];
+            if (g_calib_hi[i] - g_calib_lo[i] > CALIB_MAX_SPREAD) moved = true;
+        }
+        /* Restart on movement, but never block forever. */
+        if (moved && now - g_calib_first < CALIB_MAX_US) {
+            g_calib_count = 0;
+            memset(g_calib_sum, 0, sizeof(g_calib_sum));
+            return;
+        }
+        if (g_calib_count == 0) g_calib_start = now;
+        for (int i = 0; i < 3; i++) g_calib_sum[i] += v[i];
         g_calib_count++;
-        if (g_calib_count >= CALIB_SAMPLE_COUNT) {
-            g_bias[0] = g_calib_sum[0] / (float)g_calib_count;
-            g_bias[1] = g_calib_sum[1] / (float)g_calib_count;
-            g_bias[2] = g_calib_sum[2] / (float)g_calib_count;
-            g_calibrated_bias[0] = g_bias[0];
-            g_calibrated_bias[1] = g_bias[1];
-            g_calibrated_bias[2] = g_bias[2];
+        if (g_calib_count >= CALIB_MIN_SAMPLES && now - g_calib_start >= CALIB_US) {
+            for (int i = 0; i < 3; i++) g_bias[i] = g_calibrated_bias[i] = g_calib_sum[i] / (float)g_calib_count;
             g_calibrated = true;
-            log_info("gyro calibration complete: bias=[%f %f %f]\n",
-                     g_bias[0], g_bias[1], g_bias[2]);
+            log_info("gyro calibration complete: bias=[%f %f %f]\n", g_bias[0], g_bias[1], g_bias[2]);
         }
         return;
     }
@@ -836,12 +804,13 @@ void gyro_process_sample(int32_t handle, ScePadData* pData) {
     if (g_profile.activation == 0) {
         /* Always-on: a controller at rest still counts as "not aiming", so drift calibration keeps working. */
         static float px, py, pz;
-        static int rest;
         float d = (gx-px)*(gx-px) + (gy-py)*(gy-py) + (gz-pz)*(gz-pz);
         float x = gx-g_bias[0], y = gy-g_bias[1], z = gz-g_bias[2];
         px = gx; py = gy; pz = gz;
-        if (d < 0.0001f && x*x + y*y + z*z < 0.0064f) { if (rest < 120) rest++; } else rest = 0;
-        aiming = rest < 120;
+        /* 0.03 rad/s: slower deliberate aiming than this counts as rest */
+        if (d < 0.0001f && x*x + y*y + z*z < 0.0009f) { if (!g_rest_since) g_rest_since = now; }
+        else g_rest_since = 0;
+        aiming = !g_rest_since || now - g_rest_since < REST_US;
     }
     set_lightbar(handle, aiming ? LB_ACTIVE : LB_INACTIVE);
     if (!aiming) {
@@ -851,13 +820,10 @@ void gyro_process_sample(int32_t handle, ScePadData* pData) {
         // after releasing L2 are likely to contain residual hand
         // settling that looks stationary but isn't.
         if (g_was_aiming) {
-            g_settle_timer = g_profile.bias_settle_samples;
+            g_settle_until = now + (uint64_t)g_profile.bias_settle_samples * SAMPLE_US;
             memset(g_drift_acc, 0, sizeof(g_drift_acc));
         }
         g_was_aiming = false;
-        if (g_settle_timer > 0) {
-            g_settle_timer--;
-        }
 
         // Bias estimation: only runs when NOT aiming AND the settle
         // delay has elapsed. Stillness is judged globally across all
@@ -871,7 +837,7 @@ void gyro_process_sample(int32_t handle, ScePadData* pData) {
         g_debug.stillness = 0;
         g_debug.bias_active = 0;
 
-        if (g_profile.drift_correction_enabled && g_settle_timer == 0) {
+        if (g_profile.drift_correction_enabled && now >= g_settle_until) {
             float raw[3] = { gx, gy, gz };
 
             // Stillness requires two independent signals to agree:
@@ -955,7 +921,7 @@ void gyro_process_sample(int32_t handle, ScePadData* pData) {
                         g_drift_fail_consecutive = 0;
                         float errors[3];
                         for (int i = 0; i < 3; i++) {
-                            errors[i] = raw[i] - g_bias[i];
+                            errors[i] = g_drift_acc[i] / (float)g_stationary_timer; /* window mean */
                             float step = g_profile.bias_alpha * errors[i];
                             if (step > g_profile.bias_max_correction_step) step = g_profile.bias_max_correction_step;
                             if (step < -g_profile.bias_max_correction_step) step = -g_profile.bias_max_correction_step;

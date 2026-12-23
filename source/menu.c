@@ -6,9 +6,9 @@
 #include "config.h"
 #include "gyro.h"
 #include "pad.h"
+#include "settings.h"
 
 #define CFG "/data/GoldHEN/gyroaim.ini"
-#define HOLD_US 1500000
 #define ITEMS 13
 #define PW 512
 #define PH 688
@@ -18,25 +18,24 @@ uint64_t sceKernelGetProcessTime(void);
 static char title[16];
 static int ru = 1, is_open, sel, wait_release;
 static uint64_t since;
-static unsigned last, combo = SCE_PAD_BUTTON_L3 | SCE_PAD_BUTTON_R3;
-static uint64_t hold_us = HOLD_US;
+static unsigned last, combo = MENU_COMBO;
+static uint64_t hold_us = DEF_HOLD_MS * 1000ULL;
+static unsigned dirty;
 static int enabled = 1;
+bool menu_enabled(void) { return enabled; }
 
 void menu_init(const char *title_id) {
     snprintf(title, sizeof title, "%s", title_id);
     FILE *f = fopen("/data/GoldHEN/gyroaim.lang", "r");
     if (f) { ru = fgetc(f) == '1'; fclose(f); }
-    static const unsigned masks[] = { 0x0006, 0x0C06, 0x0306, 0x0F00 }; /* same order as in the app */
     ini_table_s *t = ini_table_create();
     if (!t) return;
     if (ini_table_read_from_file(t, CFG)) {
         const char *s = ini_table_get_entry(t, "menu", "Enabled");
         if (s) enabled = s[0] != '0';
-        s = ini_table_get_entry(t, "menu", "Hotkey");
-        if (s && s[0] >= '0' && s[0] <= '3') combo = masks[s[0] - '0'];
         s = ini_table_get_entry(t, "menu", "HoldMs");
         int ms = 0;
-        if (s && sscanf(s, "%d", &ms) == 1 && ms >= 500 && ms <= 5000) hold_us = (uint64_t)ms * 1000;
+        if (s && sscanf(s, "%d", &ms) == 1 && ms >= 0 && ms <= MAX_HOLD_MS) hold_us = (uint64_t)ms * 1000;
     }
     ini_table_destroy(t);
 }
@@ -61,9 +60,13 @@ static const Item items[ITEMS] = {
 static const float curves[3][6] = { { 100, 70, 50, 35, 25, 18 }, { 140, 100, 70, 50, 35, 25 }, { 190, 140, 100, 70, 50, 35 } };
 static const float rates[6] = { 0.02f, 0.05f, 0.15f, 0.40f, 1.00f, 100.0f };
 
-static int curve_of(const GyroProfile *p) {
-    for (int c = 0; c < 3; c++) if ((int)p->gain_values_h[0] == (int)curves[c][0]) return c;
-    return 1;
+static int curve_of(const GyroProfile *p) { /* -1: custom curve from the ini */
+    for (int c = 0; c < 3; c++) {
+        int i = 0;
+        while (i < 6 && p->gain_count_h == 6 && p->gain_values_h[i] == curves[c][i] && p->gain_rates_h[i] == rates[i]) i++;
+        if (i == 6) return c;
+    }
+    return -1;
 }
 static void set_curve(GyroProfile *p, int c) {
     for (int i = 0; i < 6; i++) { p->gain_values_h[i] = curves[c][i]; p->gain_rates_h[i] = rates[i]; }
@@ -78,8 +81,9 @@ static void change(int d) {
     else if (it->type == 1) *(bool *)at = !*(bool *)at;
     else if (it->type == 2) p.activation = (p.activation + d + 4) % 4;
     else if (it->type == 3) set_curve(&p, (curve_of(&p) + d + 3) % 3);
-    else if (it->type == 4) *(int *)at = *(int *)at ? 0 : 30;
+    else if (it->type == 4) *(int *)at = *(int *)at ? 0 : DEF_FLICK_SAMPLES;
     else { int v = *(int *)at + d * 5; *(int *)at = v < 10 ? 10 : v > 255 ? 255 : v; }
+    dirty |= 1u << sel;
     gyro_set_profile(&p);
 }
 
@@ -89,7 +93,7 @@ static void value(const GyroProfile *p, int i, char *out, int cap) {
     if (it->type == 0) snprintf(out, cap, it->step < 0.01f ? "%.3f" : "%.2f", *(const float *)at);
     else if (it->type == 1) snprintf(out, cap, "%s", *(const bool *)at ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
     else if (it->type == 2) { const char *m[] = { ru ? "Постоянно" : "Always", "L2", "R2", ru ? "L2 или R2" : "L2 or R2" }; snprintf(out, cap, "%s", m[p->activation & 3]); }
-    else if (it->type == 3) { const char *m[] = { ru ? "Плавная" : "Calm", ru ? "Стандарт" : "Standard", ru ? "Резкая" : "Sharp" }; snprintf(out, cap, "%s", m[curve_of(p)]); }
+    else if (it->type == 3) { const char *m[] = { ru ? "Плавная" : "Calm", ru ? "Стандарт" : "Standard", ru ? "Резкая" : "Sharp" }; int c = curve_of(p); snprintf(out, cap, "%s", c < 0 ? (ru ? "Своя" : "Custom") : m[c]); }
     else if (it->type == 4) snprintf(out, cap, "%s", *(const int *)at ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
     else snprintf(out, cap, "%d", *(const int *)at);
 }
@@ -157,13 +161,16 @@ static void save(void) {
     if (!t) return;
     ini_table_read_from_file(t, CFG);
     for (int i = 0; i < ITEMS; i++) {
+        if (!(dirty & (1u << i))) continue; /* keep what the user did not touch */
         const Item *it = &items[i];
         const char *at = (const char *)&p + it->off;
         char s[64];
         if (it->type == 0) snprintf(s, sizeof s, "%.3f", *(const float *)at);
         else if (it->type == 1) snprintf(s, sizeof s, "%s", *(const bool *)at ? "true" : "false");
         else if (it->type == 3) {
-            const float *v = curves[curve_of(&p)];
+            int c = curve_of(&p);
+            if (c < 0) continue;
+            const float *v = curves[c];
             snprintf(s, sizeof s, "%.0f %.0f %.0f %.0f %.0f %.0f", v[0], v[1], v[2], v[3], v[4], v[5]);
             ini_table_create_entry(t, title, "GainRates_H", "0.02 0.05 0.15 0.40 1.00 100.0");
         } else snprintf(s, sizeof s, "%d", *(const int *)at);
@@ -191,7 +198,7 @@ bool menu_step(ScePadData *d) {
         if (dy) sel = (sel + dy + ITEMS) % ITEMS;
         if (!dx && (hit & SCE_PAD_BUTTON_CROSS)) dx = 1;
         if (dx) change(dx);
-        if (hit & SCE_PAD_BUTTON_TRIANGLE) { GyroProfile p; gyro_profile_set_defaults(&p); gyro_set_profile(&p); }
+        if (hit & SCE_PAD_BUTTON_TRIANGLE) { GyroProfile p; gyro_profile_set_defaults(&p); gyro_set_profile(&p); dirty = (1u << ITEMS) - 1; }
         if (hit & SCE_PAD_BUTTON_CIRCLE) { is_open = 0; since = 0; wait_release = 1; save(); }
     }
 swallow:

@@ -10,3 +10,5 @@
 // handle is the pad handle from the platform's read call (PS4: the scePad
 // handle; harness: unused, pass 0).
 void platform_set_lightbar(int32_t handle, uint8_t r, uint8_t g, uint8_t b);
+// Monotonic time in microseconds.
+uint64_t platform_time_us(void);

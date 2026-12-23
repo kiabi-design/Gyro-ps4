@@ -51,22 +51,6 @@ typedef struct GyroProfile {
                              // behavior).
     int trigger_threshold;
     int activation; /* 0 always, 1 L2, 2 R2, 3 L2 or R2 */
-    int gyro_toggle_buttons;  // bitmask of SCE_PAD_BUTTON_* flags; when ALL
-                               // are held, gyro toggles on/off. Default
-                               // L3|R3 (0x6). Configurable via a space-
-                               // separated list of button names, e.g.
-                               // "L3 R3" or "L3 L1" or "TOUCH_PAD".
-
-    // Gain curve (direction-independent): stick_magnitude = gain(rate_magnitude)
-    // * rate_magnitude. Linearly interpolated between (rate, gain) breakpoints.
-    // A single curve applies regardless of movement direction — diagonal
-    // movements use the same gain as pure horizontal/vertical at the same
-    // rotational speed. This is the only gain curve in the response
-    // model: the vector-magnitude pipeline has no separate horizontal/
-    // vertical curve to apply (a prior gain_rates_v/gain_values_v pair
-    // was removed — it was parsed from config but never read by
-    // process_vector; per-axis feel is controlled via sensitivity_h/v
-    // below instead).
     float gain_rates_h[MAX_GAIN_POINTS];
     float gain_values_h[MAX_GAIN_POINTS];
     int gain_count_h;

@@ -224,6 +224,50 @@ static int hint(int x, const char *icon, const char *label) {
     return text(x + 54, 1011, label, 0, 0xFFD0DCF0, W) + 34;
 }
 
+/* ---- app settings: language and the in-game menu ---- */
+static int settings, srow, m_on = 1, m_key = 0, m_hold = 1500;
+static const char *combos[] = { "L3 + R3", "L1 + R1 + L3 + R3", "L2 + R2 + L3 + R3", "L1 + R1 + L2 + R2" };
+static void set_lang(int l) {
+    lang = l;
+    FILE *f = fopen(GH "/gyroaim.lang", "w");
+    if (f) { fputc('0' + lang, f); fclose(f); }
+}
+static int menu_get(const char *key, int def) {
+    const char *s = ini_table_get_entry(ini, "menu", key);
+    return s ? atoi(s) : def;
+}
+static void menu_load(void) {
+    m_on = menu_get("Enabled", 1) != 0;
+    m_key = menu_get("Hotkey", 0); if (m_key < 0 || m_key > 3) m_key = 0;
+    m_hold = menu_get("HoldMs", 1500); if (m_hold < 500 || m_hold > 5000) m_hold = 1500;
+}
+static bool menu_save(void) {
+    char s[16];
+    snprintf(s, sizeof s, "%d", m_on); ini_table_create_entry(ini, "menu", "Enabled", s);
+    snprintf(s, sizeof s, "%d", m_key); ini_table_create_entry(ini, "menu", "Hotkey", s);
+    snprintf(s, sizeof s, "%d", m_hold); ini_table_create_entry(ini, "menu", "HoldMs", s);
+    return ini_table_write_to_file(ini, CFG);
+}
+static void draw_settings(void) {
+    char hold[24];
+    snprintf(hold, sizeof hold, "%.1f %s", m_hold / 1000.0, T("s", "с"));
+    const char *names[] = { T("Language", "Язык"), T("In-game menu", "Меню в игре"), T("Menu buttons", "Кнопки вызова меню"), T("Hold time", "Время удержания") };
+    const char *vals[] = { T("English", "Русский"), m_on ? T("On", "Вкл") : T("Off", "Выкл"), combos[m_key], hold };
+    panel(360, 180, 1200, 560, 24, 0xFF1A3A78, 0xFF07112A);
+    text(400, 205, T("Settings", "Настройки"), 1, 0xFFFFFFFF, W);
+    for (int i = 0; i < 4; i++) {
+        int y = 300 + i * 90;
+        panel(390, y, 1140, 72, 16, i == srow ? 0xFF38C0FF : 0xFF17305E, i == srow ? 0xFF0E4AB0 : 0xFF0C1B3C);
+        text(420, y + 20, names[i], 0, 0xFFFFFFFF, 1100);
+        text(1130, y + 20, vals[i], 0, 0xFF60D0FF, 1510);
+    }
+    text(400, 680, T("Menu changes apply at the next game start", "Настройки меню действуют после перезапуска игры"), 0, 0xFF8FA0C0, W);
+    panel(40, 992, 1840, 70, 24, 0xFF1A3A78, 0xFF07112A);
+    int x = hint(60, "↕", T("Select", "Выбор"));
+    x = hint(x, "↔", T("Change", "Изменить"));
+    hint(x, "○", T("Save and back", "Сохранить и назад"));
+}
+
 static void draw(int sel, int row, bool edit, const char *msg) {
     for (int y = 0; y < HT; y++) rect(0, y, W, 1, 0xFF000000 | (4 + y / 200) << 16 | (9 + y / 90) << 8 | (22 + y / 30));
     for (int x = 900; x < W; x++) { /* light streak */
@@ -237,6 +281,7 @@ static void draw(int sel, int row, bool edit, const char *msg) {
     text(174, 90, "PS4 Homebrew", 0, 0xFF8FA0C0, W);
     text(1520, 40, msg, 0, 0xFF40E080, W);
 
+    if (settings) { draw_settings(); return; }
     panel(40, 150, 650, 830, 24, 0xFF1A3A78, 0xFF07112A);
     box(68, 178, 44, 28, 12, 0xFF30B8FF); /* gamepad */
     box(75, 186, 10, 10, 5, 0xFF07112A); box(96, 186, 10, 10, 5, 0xFF07112A);
@@ -287,10 +332,10 @@ static void draw(int sel, int row, bool edit, const char *msg) {
         }
     }
     panel(40, 992, 1840, 70, 24, 0xFF1A3A78, 0xFF07112A);
-    int hx = hint(60, "✕", edit ? T("Change", "Изменить") : T("Open / add plugin", "Открыть / добавить плагин"));
-    hx = hint(hx, "□", T("Add / remove", "Добавить / убрать"));
+    int hx = hint(60, "✕", edit ? T("Change", "Изменить") : T("Open", "Открыть"));
+    hx = hint(hx, "□", T("Plugin", "Плагин"));
     if (edit) { hx = hint(hx, "△", T("Reset", "Сбросить")); hx = hint(hx, "○", T("Save and back", "Сохранить и назад")); }
-    else hx = hint(hx, "↕", T("Select (L1/R1 page)", "Выбор (L1/R1 страница)"));
+    else { hx = hint(hx, "↕", T("Select", "Выбор")); hx = hint(hx, "△", T("Settings", "Настройки")); }
     text(1690, 1011, T("OPTIONS: RU", "OPTIONS: EN"), 0, 0xFF8FA0C0, W);
 }
 
@@ -342,6 +387,7 @@ int main(void) {
     free(prx);
     ini = ini_table_create();
     ini_table_read_from_file(ini, CFG);
+    menu_load();
     scan();
     sceSystemServiceHideSplashScreen();
 
@@ -371,13 +417,20 @@ int main(void) {
         last = b;
         int dy = !!(hit & ORBIS_PAD_BUTTON_DOWN) - !!(hit & ORBIS_PAD_BUTTON_UP);
         int dx = !!(hit & ORBIS_PAD_BUTTON_RIGHT) - !!(hit & ORBIS_PAD_BUTTON_LEFT);
-        if (hit & ORBIS_PAD_BUTTON_OPTIONS) {
-            lang ^= 1;
-            FILE *f = fopen(GH "/gyroaim.lang", "w");
-            if (f) { fputc('0' + lang, f); fclose(f); }
-            scan(); msg = "";
-        }
-        if (ngames) {
+        if (hit & ORBIS_PAD_BUTTON_OPTIONS) { set_lang(lang ^ 1); scan(); msg = ""; }
+        if (settings) {
+            srow = (srow + dy + 4) % 4;
+            if (hit & ORBIS_PAD_BUTTON_CROSS) dx = 1;
+            if (dx) {
+                if (srow == 0) { set_lang(lang ^ 1); scan(); msg = ""; }
+                else if (srow == 1) m_on = !m_on;
+                else if (srow == 2) m_key = (m_key + dx + 4) % 4;
+                else { m_hold += dx * 500; m_hold = m_hold < 500 ? 500 : m_hold > 5000 ? 5000 : m_hold; }
+            }
+            if (hit & ORBIS_PAD_BUTTON_CIRCLE) { msg = menu_save() ? T("Saved", "Сохранено") : T("Save failed", "Ошибка записи"); settings = 0; }
+        } else if (!edit && (hit & ORBIS_PAD_BUTTON_TRIANGLE)) {
+            settings = 1; srow = 0; msg = "";
+        } else if (ngames) {
             Game *g = &games[sel];
             if (hit & ORBIS_PAD_BUTTON_SQUARE && plugin_edit(g->id, !g->on)) g->on = !g->on;
             if (!edit) {

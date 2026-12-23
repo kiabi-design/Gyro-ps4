@@ -15,4 +15,5 @@ build/
 build/
 out/
 app/font.h
+app/certs.h
 app/icon0.png

@@ -5,8 +5,8 @@ gyro-aim is a GoldHEN plugin that adds gyro-assisted camera aiming to PS4 games 
 ## What it does
 
 - Gives you gyro aiming in games that only support a normal stick.
-- Uses the controller's gyroscope and accelerometer to reduce drift and keep aiming stable.
-- Works while L2 is held, and can be disabled temporarily with L3+R3 if needed.
+- Corrects gyroscope drift while the controller is at rest.
+- Works all the time by default; `ActivationMode` limits it to L2 and/or R2.
 - Supports per-title config overrides so you can tune one game without affecting others.
 
 > This is an experimental plugin. Use it cautiously in online or anti-cheat titles.
@@ -17,28 +17,14 @@ gyro-aim is a GoldHEN plugin that adds gyro-assisted camera aiming to PS4 games 
 - A DualShock 4 or compatible controller with gyro support
 - FTP or another way to copy files to the console
 
-## Installation on a jailbroken PS4
+## Installation
 
-1. Copy the plugin binary to the GoldHEN plugin folder on the console:
-   - Source file in this repo: build/prx_final/gyro_aim.prx
-   - Destination on the PS4: /data/GoldHEN/plugins/gyro_aim.prx
-2. Add the plugin to /data/GoldHEN/plugins.ini:
-
-```ini
-[default]
-/data/GoldHEN/plugins/gyro_aim.prx
-```
-
-3. Copy gyroaim.ini.example to /data/GoldHEN/gyroaim.ini and edit it.
-4. Launch a game.
+Install the PKG (see README_PKG.md), run it, and add the plugin per game with the square button. Do not also list the plugin under `[default]` in plugins.ini.
 
 ## How to use it
 
-- Hold L2 to activate gyro aim.
-- Move the controller to steer the camera.
-- Release L2 to stop aiming.
-- Press L3+R3 to toggle gyro aiming on or off at runtime.
-- Hold the touchpad for about one second to force recalibration if the controller was moved while the plugin loaded.
+- Hold L1+R1+L2+R2 to open the in-game menu (hold time is set in the app, 0 = instant).
+- Hold the touchpad for one second to recalibrate, then keep the controller still.
 
 ## Configuration
 
@@ -46,48 +32,7 @@ The config file is an INI file. A [default] section applies to all games. A per-
 
 A good starting point is the bundled example file, gyroaim.ini.example.
 
-```ini
-[default]
-Enabled = true
-DeadZone = 0.02
-DeadZoneBias = 20
-DeadZoneBiasRampScale = 4.0
-TriggerThreshold = 250
-GyroToggleButtons = L3 R3
-GainRates_H = 0.02 0.05 0.15 0.40 1.00 100.0
-GainValues_H = 140 100 70 50 35 25
-LowPassAlpha = 0.5
-DampingFactor = 0.12
-SaturationStrength = 2.0
-InvertX = true
-InvertY = true
-YawFromZ = true
-YawTiltWeight = 0.3
-DriftCorrectionEnabled = true
-BiasAlpha = 0.01
-BiasMaxCorrectionStep = 0.05
-BiasStationarySamples = 60
-BiasDeltaEmaAlpha = 0.2
-BiasStillnessDeltaThreshold = 0.01
-BiasStillnessMagnitudeThreshold = 0.20
-BiasSettleSamples = 50
-BiasDriftAccumThreshold = 0.01
-BiasMaxTotalDeviation = 0.10
-SensitivityH = 1.0
-SensitivityV = 1.0
-FlickMagThreshold = 0.40
-FlickSuppressionSamples = 30
-FlickSuppressionDeadzoneScale = 5.0
-FlickSuppressionGainCap = 30.0
-StickDriftCorrectionEnabled = true
-StickCenterAlpha = 0.01
-StickCenterMaxCorrectionStep = 0.5
-StickStationarySamples = 60
-StickDeltaEmaAlpha = 0.2
-StickStillnessDeltaThreshold = 1.0
-StickMaxPlausibleDrift = 30.0
-StickCenterMaxDeviation = 40.0
-```
+See gyroaim.ini.example.
 
 ### Available knobs
 
@@ -95,9 +40,7 @@ StickCenterMaxDeviation = 40.0
 - DeadZone: Minimum angular velocity before the gyro output starts to matter. Increase it if the camera feels too twitchy.
 - DeadZoneBias: Adds a small floor so very small motions do not disappear entirely. Raise it if the aim feels too weak near neutral.
 - TriggerThreshold: How hard L2 must be pressed before gyro aim engages. The value is from 0 to 255.
-- GyroToggleButtons: button combination to toggle gyro aim in-game
 - GainRates_H / GainValues_H: Horizontal (yaw) gain curve. The rates are breakpoints and the values are the gain applied at each breakpoint. Higher values mean stronger horizontal aiming.
-- GainRates_V / GainValues_V: Same idea as the horizontal curve, but for vertical (pitch) aiming.
 - LowPassAlpha: Smoothing strength while the controller is actively moving. Higher values make the response feel smoother.
 - DampingFactor: How quickly the output returns to center when the gyro is inside the dead zone. Lower values feel snappier; higher values feel softer.
 - SaturationStrength: Controls how quickly the output approaches its maximum. Higher values make the response feel more aggressive at the edges.
@@ -126,9 +69,7 @@ Create a section with the game's title ID to override the default values for one
 ```ini
 [CUSA00001]
 GainRates_H = 0.02 0.05 0.15 0.40 1.00 100.0
-GainValues_H = 80 55 40 30 20
-GainRates_V = 0.02 0.05 0.15 0.40 1.00 100.0
-GainValues_V = 80 55 40 30 20
+GainValues_H = 80 55 40 30 25 20
 ```
 
 ## Troubleshooting

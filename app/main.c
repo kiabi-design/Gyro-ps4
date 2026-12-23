@@ -14,6 +14,7 @@
 #include "config.h"
 #include "font.h"
 #include "settings.h"
+#include "update.h"
 
 /* ps4-libjbc: its headers clash with the SDK's pid_t, so declare what we use. cred is opaque. */
 int jbc_get_cred(void *cred);
@@ -250,20 +251,46 @@ static bool menu_save(void) {
     snprintf(s, sizeof s, "%d", m_hold); ini_table_create_entry(ini, "menu", "HoldMs", s);
     return ini_table_write_to_file(ini, CFG);
 }
+static void up_text(char *b, int cap) {
+    switch (up_state) {
+    case UP_CHECKING: snprintf(b, cap, "%s", T("Checking...", "Проверка...")); break;
+    case UP_LATEST: snprintf(b, cap, "%s", T("Up to date", "Обновлений нет")); break;
+    case UP_AVAILABLE: snprintf(b, cap, "%s %s", T("Install", "Установить"), up_version); break;
+    case UP_DOWNLOADING: snprintf(b, cap, "%s %d%%", T("Downloading", "Загрузка"), up_percent); break;
+    case UP_INSTALLING: snprintf(b, cap, "%s", T("Installing", "Установка")); break;
+    case UP_FAILED: snprintf(b, cap, "%s 0x%X", T("Error", "Ошибка"), (unsigned)up_error); break;
+    default: snprintf(b, cap, "%s", T("Check", "Проверить"));
+    }
+}
+static void draw_popup(void) {
+    char b[96];
+    panel(460, 340, 1000, 340, 24, 0xFF38C0FF, 0xFF0A1838);
+    snprintf(b, sizeof b, "%s %s", T("Update available:", "Доступно обновление:"), up_version);
+    if (up_state == UP_DOWNLOADING || up_state == UP_FAILED) up_text(b, sizeof b);
+    if (up_state == UP_INSTALLING) snprintf(b, sizeof b, "%s", T("Installing, check notifications", "Установка, смотрите уведомления"));
+    text(500, 380, b, 0, 0xFFFFFFFF, 1440);
+    if (up_state == UP_INSTALLING) text(500, 450, T("Then close and reopen the app", "Затем закройте и снова откройте приложение"), 0, 0xFFD0DCF0, 1440);
+    if (up_state == UP_FAILED) text(500, 450, T("Manual: Package Installer, /data/pkg", "Вручную: Package Installer, /data/pkg"), 0, 0xFFD0DCF0, 1440);
+    text(500, 590, up_state == UP_AVAILABLE ? T("✕ Install     ○ Later", "✕ Установить     ○ Позже") : up_state == UP_DOWNLOADING ? T("Please wait", "Подождите") : T("○ Close", "○ Закрыть"), 0, 0xFF60D0FF, 1440);
+}
 static void draw_settings(void) {
     char hold[24];
     if (m_hold) snprintf(hold, sizeof hold, "%.1f %s", m_hold / 1000.0, T("s", "с"));
     else snprintf(hold, sizeof hold, "%s", T("Instant", "Сразу"));
-    const char *names[] = { T("Language", "Язык"), T("In-game menu", "Меню в игре"), T("Hold time", "Время удержания") };
-    const char *vals[] = { T("English", "Русский"), m_on ? T("On", "Вкл") : T("Off", "Выкл"), hold };
+    const char *names[] = { T("Language", "Язык"), T("In-game menu", "Меню в игре"), T("Hold time", "Время удержания"), T("Update", "Обновление") };
+    char up[64], ver[48];
+    up_text(up, sizeof up);
+    snprintf(ver, sizeof ver, "%s %s", T("Version", "Версия"), APP_VERSION);
+    const char *vals[] = { T("English", "Русский"), m_on ? T("On", "Вкл") : T("Off", "Выкл"), hold, up };
     panel(360, 180, 1200, 560, 24, 0xFF1A3A78, 0xFF07112A);
     text(400, 205, T("Settings", "Настройки"), 1, 0xFFFFFFFF, W);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         int y = 300 + i * 90;
         panel(390, y, 1140, 72, 16, i == srow ? 0xFF38C0FF : 0xFF17305E, i == srow ? 0xFF0E4AB0 : 0xFF0C1B3C);
         text(420, y + 20, names[i], 0, 0xFFFFFFFF, 1100);
         text(1130, y + 20, vals[i], 0, 0xFF60D0FF, 1510);
     }
+    text(1300, 205, ver, 0, 0xFF8FA0C0, 1540);
     text(400, 680, T("Menu changes apply at the next game start", "Настройки меню действуют после перезапуска игры"), 0, 0xFF8FA0C0, W);
     panel(40, 992, 1840, 70, 24, 0xFF1A3A78, 0xFF07112A);
     int x = hint(60, "↕", T("Select", "Выбор"));
@@ -400,7 +427,9 @@ int main(void) {
     bool dirty = true;
     uint32_t *back = malloc(W * HT * 4);
     if (!back) return 1;
-    bool edit = false;
+    bool edit = false, popup = false, offered = false;
+    int seen_state = -1, seen_percent = -1;
+    if (strcmp(APP_VERSION, "0.0")) up_check(); /* dev builds do not nag */
     const char *msg = !jail ? T("No GoldHEN access", "Нет доступа GoldHEN")
                     : installed ? T("Plugin installed", "Плагин установлен") : T("Plugin copy FAILED", "Плагин НЕ скопирован");
     for (;;) {
@@ -421,10 +450,19 @@ int main(void) {
         int dy = !!(hit & ORBIS_PAD_BUTTON_DOWN) - !!(hit & ORBIS_PAD_BUTTON_UP);
         int dx = !!(hit & ORBIS_PAD_BUTTON_RIGHT) - !!(hit & ORBIS_PAD_BUTTON_LEFT);
         if (hit & ORBIS_PAD_BUTTON_OPTIONS) { set_lang(lang ^ 1); scan(); msg = ""; }
+        if (up_state != seen_state || up_percent != seen_percent) { seen_state = up_state; seen_percent = up_percent; dirty = true; }
+        if (up_state == UP_AVAILABLE && !offered) { offered = popup = true; hit = 0; }
+        if (popup) { /* owns the pad while shown */
+            if (hit & ORBIS_PAD_BUTTON_CROSS) up_install(user);
+            if ((hit & ORBIS_PAD_BUTTON_CIRCLE) && up_state != UP_DOWNLOADING) popup = false;
+            hit = 0; dx = dy = 0;
+        }
         if (settings) {
-            srow = (srow + dy + 3) % 3;
+            srow = (srow + dy + 4) % 4;
             if (hit & ORBIS_PAD_BUTTON_CROSS) dx = 1;
-            if (dx) {
+            if (srow == 3) {
+                if (hit & ORBIS_PAD_BUTTON_CROSS) { if (up_state == UP_AVAILABLE) { popup = true; up_install(user); } else up_check(); }
+            } else if (dx) {
                 if (srow == 0) { set_lang(lang ^ 1); scan(); msg = ""; }
                 else if (srow == 1) m_on = !m_on;
                 else { m_hold += dx * 500; m_hold = m_hold < 0 ? 0 : m_hold > MAX_HOLD_MS ? MAX_HOLD_MS : m_hold; }
@@ -470,6 +508,7 @@ int main(void) {
         if (!edit && ngames) load_game(games[sel].id); /* show this game's real values while browsing */
         px = back;
         draw(sel, row, edit, msg);
+        if (popup) draw_popup();
         memcpy(fb[buf], back, W * HT * 4);
         sceVideoOutSubmitFlip(video, buf, 1, 0);
         while (sceVideoOutIsFlipPending(video) > 0) sceKernelUsleep(2000);

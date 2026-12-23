@@ -16,6 +16,7 @@
 #include "update.h"
 #include "certs.h"
 
+
 #define API "https://api.github.com/repos/kiabi-design/Gyro-ps4/releases/latest"
 /* Temporary: the installer needs a file; it is removed on the next start. */
 #define PKG "/data/GoldHEN/gyro_update.pkg"
@@ -43,6 +44,8 @@ static bool net_init(void) {
     TRY(sceHttpsLoadCert(http_ctx, NCERTS, (void *)cert_list, NULL, NULL));
     TRY(tmpl = sceHttpCreateTemplate(http_ctx, "GyroAim-updater", 2 /* HTTP/1.1 */, 1));
     sceHttpSetAutoRedirect(tmpl, 1);
+    /* GitHub's download redirect sends ~5.5 KB of headers; the default limit is 5000. */
+    sceHttpSetResponseHeaderMaxSize(tmpl, 64 * 1024);
     return done = true;
 }
 

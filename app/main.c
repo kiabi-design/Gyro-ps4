@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <orbis/libkernel.h>
 #include <orbis/VideoOut.h>
 #include <orbis/Pad.h>
@@ -24,8 +25,9 @@ int jbc_set_cred(void *cred);
 #define PRX GH "/plugins/gyro_aim.prx"
 #define W 1920
 #define HT 1080
+#define PAGE 14
 
-static uint32_t *fb[2], *px;
+static uint32_t *fb[2], *px; /* px: cached back buffer, video memory is very slow to read */
 static int video, lang = 1; /* 0 en, 1 ru */
 #define T(en, ru) (lang ? (ru) : (en))
 
@@ -43,11 +45,12 @@ static int text(int x, int y, const char *s, int big, uint32_t col, int maxx) {
         const Glyph *g = &f['?' - 32];
         for (int i = 0; i < NGLYPH; i++) if (f[i].cp == (int)c) { g = &f[i]; break; }
         if (x + g->w > maxx || x + g->w > W) break;
+        uint32_t ink = c == 0x25B3 ? 0xFF40E0A0 : c == 0x25A1 ? 0xFFFF80D0 : c == 0x25CB ? 0xFFFF5060 : c == 0x2715 ? 0xFF70B0FF : col;
         for (int j = 0; j < h; j++) for (int i = 0; i < g->w; i++) {
             unsigned a = g->a[j * g->w + i];
             if (!a) continue;
             uint32_t *d = &px[(y + j) * W + x + i], b = *d, r = 0xFF000000;
-            for (int k = 0; k < 24; k += 8) r |= ((((col >> k) & 255) * a + ((b >> k) & 255) * (255 - a)) / 255) << k;
+            for (int k = 0; k < 24; k += 8) r |= ((((ink >> k) & 255) * a + ((b >> k) & 255) * (255 - a)) / 255) << k;
             *d = r;
         }
         x += g->w;
@@ -196,51 +199,99 @@ static bool save_game(const char *id) {
     return ini_table_write_to_file(ini, CFG);
 }
 
-static void draw(int sel, int row, bool edit, const char *msg) {
-    rect(0, 0, W, HT, 0xFF050B18);
-    int x = text(60, 30, "GYRO ", 1, 0xFFFFFFFF, W);
-    text(x, 30, "AIM", 1, 0xFF2AA8FF, W);
-    text(1500, 45, msg, 0, 0xFF40E080, W);
-    text(60, 110, T("Games", "Игры"), 0, 0xFF8FA0C0, W);
-    int top = sel / 16 * 16;
-    for (int i = top; i < ngames && i < top + 16; i++) {
-        int y = 150 + (i - top) * 52;
-        if (i == sel) rect(40, y, 640, 48, edit ? 0xFF123060 : 0xFF0A5BD8);
-        if (games[i].on) rect(54, y + 17, 14, 14, 0xFF30E070);
-        text(84, y + 8, games[i].name, 0, 0xFFFFFFFF, 670);
+static void box(int x, int y, int w, int h, int r, uint32_t c) { /* rounded rectangle */
+    for (int j = 0; j < h; j++) {
+        int d = j < r ? r - j : j >= h - r ? j - (h - r - 1) : 0, s = 0;
+        while ((s + 1) * (s + 1) <= r * r - d * d) s++;
+        int in = d ? r - s : 0;
+        rect(x + in, y + j, w - 2 * in, 1, c);
     }
-    if (!ngames) text(60, 160, T("No games found", "Игры не найдены"), 0, 0xFFFF8080, 700);
+}
+static void panel(int x, int y, int w, int h, int r, uint32_t edge, uint32_t fill) {
+    box(x, y, w, h, r, edge);
+    box(x + 2, y + 2, w - 4, h - 4, r - 2, fill);
+}
+static void crosshair(int cx, int cy, int r, uint32_t c, uint32_t bg) {
+    box(cx - r, cy - r, 2 * r, 2 * r, r, c);
+    box(cx - r + 4, cy - r + 4, 2 * r - 8, 2 * r - 8, r - 4, bg);
+    rect(cx - r - 7, cy - 2, 16, 4, c); rect(cx + r - 9, cy - 2, 16, 4, c);
+    rect(cx - 2, cy - r - 7, 4, 16, c); rect(cx - 2, cy + r - 9, 4, 16, c);
+    box(cx - 5, cy - 5, 10, 10, 5, c);
+}
+static int hint(int x, const char *icon, const char *label) {
+    box(x, 1005, 44, 44, 22, 0xFF142448);
+    text(x + 11, 1011, icon, 0, 0xFF60D0FF, W);
+    return text(x + 54, 1011, label, 0, 0xFFD0DCF0, W) + 34;
+}
+
+static void draw(int sel, int row, bool edit, const char *msg) {
+    for (int y = 0; y < HT; y++) rect(0, y, W, 1, 0xFF000000 | (4 + y / 200) << 16 | (9 + y / 90) << 8 | (22 + y / 30));
+    for (int x = 900; x < W; x++) { /* light streak */
+        int y = 130 - (x - 900) * (x - 900) / 9000;
+        rect(x, y - 3, 1, 9, 0xFF0A2A66); rect(x, y, 1, 3, 0xFF1A7CFF);
+    }
+    panel(40, 22, 104, 104, 22, 0xFF1C5ACB, 0xFF0A1C44);
+    crosshair(92, 74, 28, 0xFF30B8FF, 0xFF0A1C44);
+    int x = text(172, 26, "GYRO ", 1, 0xFFFFFFFF, W);
+    text(x, 26, "AIM", 1, 0xFF2AA8FF, W);
+    text(174, 90, "PS4 Homebrew", 0, 0xFF8FA0C0, W);
+    text(1520, 40, msg, 0, 0xFF40E080, W);
+
+    panel(40, 150, 650, 830, 24, 0xFF1A3A78, 0xFF07112A);
+    box(68, 178, 44, 28, 12, 0xFF30B8FF); /* gamepad */
+    box(75, 186, 10, 10, 5, 0xFF07112A); box(96, 186, 10, 10, 5, 0xFF07112A);
+    text(128, 176, T("Games", "Игры"), 0, 0xFFFFFFFF, W);
+    int top = sel / PAGE * PAGE;
+    for (int i = top; i < ngames && i < top + PAGE; i++) {
+        int y = 228 + (i - top) * 52;
+        if (i == sel) {
+            panel(54, y, 622, 50, 14, 0xFF38C0FF, edit ? 0xFF123872 : 0xFF0A62E8);
+            text(644, y + 9, "→", 0, 0xFFFFFFFF, W);
+        }
+        if (games[i].on) box(68, y + 18, 14, 14, 4, 0xFF30E8B0);
+        text(98, y + 9, games[i].name, 0, 0xFFFFFFFF, 636);
+    }
+    if (!ngames) text(68, 240, T("No games found", "Игры не найдены"), 0, 0xFFFF8080, 680);
     else {
-        text(720, 100, games[sel].name, 1, 0xFFFFFFFF, 1880);
         char b[96];
-        snprintf(b, sizeof b, "%s  •  %s", games[sel].id, games[sel].on ? T("Plugin added", "Плагин добавлен") : T("Plugin not added", "Плагин не добавлен"));
-        text(720, 160, b, 0, games[sel].on ? 0xFF30E070 : 0xFF8FA0C0, W);
+        panel(710, 150, 1170, 100, 24, 0xFF1C5ACB, 0xFF0A1838);
+        text(740, 152, games[sel].name, 1, 0xFFFFFFFF, 1860);
+        snprintf(b, sizeof b, "%s  |  %s", games[sel].id, games[sel].on ? T("Plugin added", "Плагин добавлен") : T("Plugin not added", "Плагин не добавлен"));
+        text(742, 212, b, 0, games[sel].on ? 0xFF30E8B0 : 0xFF8FA0C0, W);
+        panel(710, 258, 1170, 722, 24, 0xFF1A3A78, 0xFF07112A);
+        static const char *icons[] = { "◎", "↻", "↔", "↕", "↗", "◉", "≈", "▼", "⊕", "⇄", "⇅", "Z", "↯" };
         for (int i = 0; i < NOPT; i++) {
             const Opt *o = &opts[i];
-            int y = 205 + i * 60;
-            rect(720, y, 1160, 54, edit && i == row ? 0xFF0A5BD8 : 0xFF0D1830);
-            text(744, y + 11, T(o->en, o->ru), 0, 0xFFFFFFFF, 1300);
+            int y = 266 + i * 54;
+            bool cur = edit && i == row;
+            uint32_t bg = cur ? 0xFF0E4AB0 : 0xFF0C1B3C;
+            panel(722, y, 1146, 51, 12, cur ? 0xFF38C0FF : 0xFF17305E, bg);
+            text(744, y + 9, icons[i], 0, 0xFF30B8FF, W);
+            text(796, y + 9, T(o->en, o->ru), 0, 0xFFFFFFFF, 1340);
             if (o->type == 1 || o->type == 4) {
-                rect(1760, y + 12, 90, 30, val[i] ? 0xFF1590FF : 0xFF3A465F);
-                rect(val[i] ? 1822 : 1764, y + 15, 24, 24, 0xFFFFFFFF);
-            } else if (o->type == 2) {
-                const char *m[] = { T("Always", "Постоянно"), "L2", "R2", T("L2 or R2", "L2 или R2") };
-                text(1640, y + 11, m[(int)val[i]], 0, 0xFF60D0FF, W);
-            } else if (o->type == 3) {
-                const char *m[] = { T("Calm", "Плавная"), T("Standard", "Стандарт"), T("Sharp", "Резкая") };
-                text(1640, y + 11, m[(int)val[i]], 0, 0xFF60D0FF, W);
-            } else {
-                rect(1320, y + 24, 400, 6, 0xFF29344E);
-                rect(1320, y + 24, (int)(400 * (val[i] - o->min) / (o->max - o->min)), 6, 0xFF18C0FF);
+                box(1766, y + 9, 76, 34, 17, val[i] ? 0xFF1078FF : 0xFF2C3858);
+                box(val[i] ? 1811 : 1770, y + 13, 26, 26, 13, 0xFFFFFFFF);
+            } else if (o->type == 0) {
+                int fill = (int)(380 * (val[i] - o->min) / (o->max - o->min));
+                box(1360, y + 22, 380, 8, 4, 0xFF1D2C52);
+                if (fill > 8) box(1360, y + 22, fill, 8, 4, 0xFF18A8FF);
+                box(1350 + (fill < 0 ? 0 : fill), y + 16, 20, 20, 10, 0xFFE8F4FF);
                 snprintf(b, sizeof b, o->step < 1 ? "%.3f" : "%.0f", val[i]);
-                text(1750, y + 11, b, 0, 0xFF60D0FF, W);
+                text(1766, y + 9, b, 0, 0xFF60D0FF, W);
+            } else {
+                const char *m[] = { T("Always", "Всегда"), "L2", "R2", T("L2 or R2", "L2 или R2") };
+                const char *c[] = { T("Calm", "Плавная"), T("Standard", "Стандарт"), T("Sharp", "Резкая") };
+                panel(1600, y + 6, 242, 40, 10, 0xFF23427C, 0xFF081230);
+                text(1622, y + 10, o->type == 2 ? m[(int)val[i]] : c[(int)val[i]], 0, 0xFF60D0FF, 1840);
             }
         }
     }
-    text(60, 1020, edit ? T("←→ change   △ reset   □ add/remove plugin   ○ save and back   OPTIONS language",
-                           "←→ изменить   △ сброс   □ добавить/убрать плагин   ○ сохранить и назад   OPTIONS язык")
-                        : T("✕ open and add plugin   □ add/remove   L1/R1 page   OPTIONS language",
-                            "✕ открыть и добавить плагин   □ добавить/убрать   L1/R1 страница   OPTIONS язык"), 0, 0xFF8FA0C0, W);
+    panel(40, 992, 1840, 70, 24, 0xFF1A3A78, 0xFF07112A);
+    int hx = hint(60, "✕", edit ? T("Change", "Изменить") : T("Open / add plugin", "Открыть / добавить плагин"));
+    hx = hint(hx, "□", T("Add / remove", "Добавить / убрать"));
+    if (edit) { hx = hint(hx, "△", T("Reset", "Сбросить")); hx = hint(hx, "○", T("Save and back", "Сохранить и назад")); }
+    else hx = hint(hx, "↕", T("Select (L1/R1 page)", "Выбор (L1/R1 страница)"));
+    text(1690, 1011, T("OPTIONS: RU", "OPTIONS: EN"), 0, 0xFF8FA0C0, W);
 }
 
 static void video_init(void) {
@@ -256,15 +307,21 @@ static void video_init(void) {
     sceVideoOutSetFlipRate(video, 0);
 }
 
-static void copy_prx(void) {
-    size_t n; char *b = slurp("/app0/gyro_aim.prx", &n);
+static bool install_prx(const char *data, size_t n) {
+    if (!data || !n) return false;
     mkdir(GH, 0777); mkdir(GH "/plugins", 0777);
-    FILE *f = b ? fopen(PRX, "wb") : NULL;
-    if (f) { fwrite(b, 1, n, f); fclose(f); }
-    free(b);
+    FILE *f = fopen(PRX, "wb");
+    if (!f) return false;
+    bool ok = fwrite(data, 1, n, f) == n;
+    if (fclose(f)) ok = false;
+    chmod(PRX, 0777);
+    return ok;
 }
+static uint64_t now_ms(void) { struct timeval t; gettimeofday(&t, NULL); return t.tv_sec * 1000ULL + t.tv_usec / 1000; }
 
 int main(void) {
+    size_t prx_len = 0;
+    char *prx = slurp("/app0/gyro_aim.prx", &prx_len); /* must happen before the jailbreak */
     /* leave the app sandbox so /user/app and /data/GoldHEN are reachable */
     static uint64_t cred[64]; /* larger than struct jbc_cred */
     jbc_get_cred(cred);
@@ -281,23 +338,36 @@ int main(void) {
     int pad = scePadOpen(user, 0, 0, NULL);
     FILE *lf = fopen(GH "/gyroaim.lang", "r");
     if (lf) { lang = fgetc(lf) == '1'; fclose(lf); }
-    copy_prx();
+    bool installed = install_prx(prx, prx_len);
+    free(prx);
     ini = ini_table_create();
     ini_table_read_from_file(ini, CFG);
     scan();
     sceSystemServiceHideSplashScreen();
 
-    int sel = 0, row = 0, buf = 0, held = 0;
+    int sel = 0, row = 0, buf = 0;
     unsigned last = 0;
+    uint64_t repeat_at = 0;
+    bool dirty = true;
+    uint32_t *back = malloc(W * HT * 4);
+    if (!back) return 1;
     bool edit = false;
-    const char *msg = jail ? "" : "GoldHEN?!";
+    const char *msg = !jail ? T("No GoldHEN access", "Нет доступа GoldHEN")
+                    : installed ? T("Plugin installed", "Плагин установлен") : T("Plugin copy FAILED", "Плагин НЕ скопирован");
     for (;;) {
         OrbisPadData p;
         unsigned b = 0;
-        if (scePadReadState(pad, &p) == 0) b = p.buttons;
+        if (scePadReadState(pad, &p) == 0) {
+            b = p.buttons;
+            int sx = p.leftStick.x - 128, sy = p.leftStick.y - 128; /* left stick acts as d-pad */
+            if (abs(sx) > abs(sy)) { if (sx > 64) b |= ORBIS_PAD_BUTTON_RIGHT; else if (sx < -64) b |= ORBIS_PAD_BUTTON_LEFT; }
+            else { if (sy > 64) b |= ORBIS_PAD_BUTTON_DOWN; else if (sy < -64) b |= ORBIS_PAD_BUTTON_UP; }
+        }
         unsigned hit = b & ~last;
-        held = b && b == last ? held + 1 : 0;
-        if (held > 20 && held % 4 == 0) hit = b & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT);
+        unsigned rep = b & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1);
+        if (b != last) repeat_at = now_ms() + 350;                     /* delay before repeating */
+        else if (rep && now_ms() >= repeat_at) { hit = rep; repeat_at = now_ms() + 80; }
+        if (hit) dirty = true;
         last = b;
         int dy = !!(hit & ORBIS_PAD_BUTTON_DOWN) - !!(hit & ORBIS_PAD_BUTTON_UP);
         int dx = !!(hit & ORBIS_PAD_BUTTON_RIGHT) - !!(hit & ORBIS_PAD_BUTTON_LEFT);
@@ -312,7 +382,7 @@ int main(void) {
             if (hit & ORBIS_PAD_BUTTON_SQUARE && plugin_edit(g->id, !g->on)) g->on = !g->on;
             if (!edit) {
                 int page = !!(hit & ORBIS_PAD_BUTTON_R1) - !!(hit & ORBIS_PAD_BUTTON_L1);
-                sel += dy + page * 16;
+                sel += dy + page * PAGE;
                 sel = sel < 0 ? 0 : sel >= ngames ? ngames - 1 : sel;
                 if (hit & ORBIS_PAD_BUTTON_CROSS) {
                     g = &games[sel];
@@ -337,8 +407,12 @@ int main(void) {
                 }
             }
         }
-        px = fb[buf];
+        if (!dirty) { sceKernelUsleep(10000); continue; }
+        dirty = false;
+        if (!edit && ngames) load_game(games[sel].id); /* show this game's real values while browsing */
+        px = back;
         draw(sel, row, edit, msg);
+        memcpy(fb[buf], back, W * HT * 4);
         sceVideoOutSubmitFlip(video, buf, 1, 0);
         while (sceVideoOutIsFlipPending(video) > 0) sceKernelUsleep(2000);
         buf ^= 1;

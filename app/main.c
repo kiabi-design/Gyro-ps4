@@ -13,6 +13,7 @@
 #include <orbis/SystemService.h>
 #include "config.h"
 #include "font.h"
+#include "settings.h"
 
 /* ps4-libjbc: its headers clash with the SDK's pid_t, so declare what we use. cred is opaque. */
 int jbc_get_cred(void *cred);
@@ -141,7 +142,7 @@ static void scan(void) {
             Game *g = &games[ngames];
             memcpy(g->id, e->d_name, 10);
             load_name(g);
-            g->on = plugin_edit(g->id, -1);
+            g->on = plugin_edit("default", -1) || plugin_edit(g->id, -1);
             ngames++;
         }
         closedir(d);
@@ -153,22 +154,22 @@ static void scan(void) {
 typedef struct { const char *key, *en, *ru; float min, max, step, def; int type; } Opt; /* 0 num, 1 bool, 2 mode, 3 curve, 4 flick */
 static const Opt opts[] = {
     { "Enabled", "Gyro aiming", "Гироскоп", 0, 1, 1, 1, 1 },
-    { "ActivationMode", "Activation", "Когда работает", 0, 3, 1, 0, 2 },
-    { "SensitivityH", "Horizontal sensitivity", "Чувствительность по горизонтали", 0.1f, 4, 0.05f, 1, 0 },
-    { "SensitivityV", "Vertical sensitivity", "Чувствительность по вертикали", 0.1f, 4, 0.05f, 1, 0 },
-    { "GainValues_H", "Response curve", "Кривая отклика", 0, 2, 1, 1, 3 },
-    { "DeadZone", "Dead zone", "Мёртвая зона", 0, 0.2f, 0.005f, 0.02f, 0 },
-    { "LowPassAlpha", "Filter (lower = smoother)", "Фильтр (меньше = плавнее)", 0.05f, 1, 0.05f, 0.5f, 0 },
-    { "TriggerThreshold", "Trigger threshold", "Порог триггера", 10, 255, 5, 250, 0 },
-    { "DriftCorrectionEnabled", "Drift correction", "Коррекция дрейфа", 0, 1, 1, 1, 1 },
-    { "InvertX", "Invert X", "Инверсия X", 0, 1, 1, 1, 1 },
-    { "InvertY", "Invert Y", "Инверсия Y", 0, 1, 1, 1, 1 },
-    { "YawFromZ", "Turn with Z axis", "Поворот по оси Z", 0, 1, 1, 1, 1 },
+    { "ActivationMode", "Activation", "Когда работает", 0, 3, 1, DEF_ACTIVATION, 2 },
+    { "SensitivityH", "Horizontal sensitivity", "Чувствительность по горизонтали", 0.1f, 4, 0.05f, DEF_SENS, 0 },
+    { "SensitivityV", "Vertical sensitivity", "Чувствительность по вертикали", 0.1f, 4, 0.05f, DEF_SENS, 0 },
+    { "GainValues_H", "Response curve", "Кривая отклика", 0, 2, 1, DEF_CURVE, 3 },
+    { "DeadZone", "Dead zone", "Мёртвая зона", 0, 0.2f, 0.005f, DEF_DEAD_ZONE, 0 },
+    { "LowPassAlpha", "Filter (lower = smoother)", "Фильтр (меньше = плавнее)", 0.05f, 1, 0.05f, DEF_LOWPASS, 0 },
+    { "TriggerThreshold", "Trigger threshold", "Порог триггера", 10, 255, 5, DEF_TRIGGER, 0 },
+    { "DriftCorrectionEnabled", "Drift correction", "Коррекция дрейфа", 0, 1, 1, DEF_DRIFT, 1 },
+    { "InvertX", "Invert X", "Инверсия X", 0, 1, 1, DEF_INVERT_X, 1 },
+    { "InvertY", "Invert Y", "Инверсия Y", 0, 1, 1, DEF_INVERT_Y, 1 },
+    { "YawFromZ", "Turn with Z axis", "Поворот по оси Z", 0, 1, 1, DEF_YAW_FROM_Z, 1 },
     { "FlickSuppressionSamples", "Flick suppression", "Подавление рывка", 0, 1, 1, 1, 4 },
 };
 #define NOPT (int)(sizeof opts / sizeof *opts)
-static const char *curves[] = { "100 70 50 35 25 18", "140 100 70 50 35 25", "190 140 100 70 50 35" };
-static float val[NOPT];
+static const char *curves[] = { CURVE_CALM, CURVE_STANDARD, CURVE_SHARP };
+static float val[NOPT], orig[NOPT];
 static ini_table_s *ini;
 
 static void load_game(const char *id) {
@@ -178,21 +179,25 @@ static void load_game(const char *id) {
         if (!s) s = ini_table_get_entry(ini, "default", o->key);
         val[i] = o->def;
         if (!s) continue;
+        if (o->type == 3) val[i] = -1; /* custom unless matched */
         if (o->type == 1) val[i] = !strcmp(s, "true") || !strcmp(s, "1");
         else if (o->type == 3) { for (int c = 0; c < 3; c++) if (!strcmp(s, curves[c])) val[i] = c; }
         else if (o->type == 4) val[i] = atoi(s) > 0;
         else val[i] = atof(s);
+        if (o->type == 2 && (val[i] < 0 || val[i] > 3)) val[i] = DEF_ACTIVATION;
     }
+    memcpy(orig, val, sizeof val);
 }
 static bool save_game(const char *id) {
     for (int i = 0; i < NOPT; i++) {
         char s[64];
         int t = opts[i].type;
+        if (val[i] == orig[i] || (t == 3 && val[i] < 0)) continue;
         if (t == 1) snprintf(s, sizeof s, "%s", val[i] ? "true" : "false");
         else if (t == 3) {
             snprintf(s, sizeof s, "%s", curves[(int)val[i]]);
-            ini_table_create_entry(ini, id, "GainRates_H", "0.02 0.05 0.15 0.40 1.00 100.0");
-        } else if (t == 4) snprintf(s, sizeof s, "%d", val[i] ? 30 : 0);
+            ini_table_create_entry(ini, id, "GainRates_H", CURVE_RATES);
+        } else if (t == 4) snprintf(s, sizeof s, "%d", val[i] ? DEF_FLICK_SAMPLES : 0);
         else snprintf(s, sizeof s, opts[i].step < 1 ? "%.3f" : "%.0f", val[i]);
         ini_table_create_entry(ini, id, opts[i].key, s);
     }
@@ -225,8 +230,7 @@ static int hint(int x, const char *icon, const char *label) {
 }
 
 /* ---- app settings: language and the in-game menu ---- */
-static int settings, srow, m_on = 1, m_key = 0, m_hold = 1500;
-static const char *combos[] = { "L3 + R3", "L1 + R1 + L3 + R3", "L2 + R2 + L3 + R3", "L1 + R1 + L2 + R2" };
+static int settings, srow, m_on = 1, m_hold = DEF_HOLD_MS;
 static void set_lang(int l) {
     lang = l;
     FILE *f = fopen(GH "/gyroaim.lang", "w");
@@ -238,24 +242,23 @@ static int menu_get(const char *key, int def) {
 }
 static void menu_load(void) {
     m_on = menu_get("Enabled", 1) != 0;
-    m_key = menu_get("Hotkey", 0); if (m_key < 0 || m_key > 3) m_key = 0;
-    m_hold = menu_get("HoldMs", 1500); if (m_hold < 500 || m_hold > 5000) m_hold = 1500;
+    m_hold = menu_get("HoldMs", DEF_HOLD_MS); if (m_hold < 0 || m_hold > MAX_HOLD_MS) m_hold = DEF_HOLD_MS;
 }
 static bool menu_save(void) {
     char s[16];
     snprintf(s, sizeof s, "%d", m_on); ini_table_create_entry(ini, "menu", "Enabled", s);
-    snprintf(s, sizeof s, "%d", m_key); ini_table_create_entry(ini, "menu", "Hotkey", s);
     snprintf(s, sizeof s, "%d", m_hold); ini_table_create_entry(ini, "menu", "HoldMs", s);
     return ini_table_write_to_file(ini, CFG);
 }
 static void draw_settings(void) {
     char hold[24];
-    snprintf(hold, sizeof hold, "%.1f %s", m_hold / 1000.0, T("s", "с"));
-    const char *names[] = { T("Language", "Язык"), T("In-game menu", "Меню в игре"), T("Menu buttons", "Кнопки вызова меню"), T("Hold time", "Время удержания") };
-    const char *vals[] = { T("English", "Русский"), m_on ? T("On", "Вкл") : T("Off", "Выкл"), combos[m_key], hold };
+    if (m_hold) snprintf(hold, sizeof hold, "%.1f %s", m_hold / 1000.0, T("s", "с"));
+    else snprintf(hold, sizeof hold, "%s", T("Instant", "Сразу"));
+    const char *names[] = { T("Language", "Язык"), T("In-game menu", "Меню в игре"), T("Hold time", "Время удержания") };
+    const char *vals[] = { T("English", "Русский"), m_on ? T("On", "Вкл") : T("Off", "Выкл"), hold };
     panel(360, 180, 1200, 560, 24, 0xFF1A3A78, 0xFF07112A);
     text(400, 205, T("Settings", "Настройки"), 1, 0xFFFFFFFF, W);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         int y = 300 + i * 90;
         panel(390, y, 1140, 72, 16, i == srow ? 0xFF38C0FF : 0xFF17305E, i == srow ? 0xFF0E4AB0 : 0xFF0C1B3C);
         text(420, y + 20, names[i], 0, 0xFFFFFFFF, 1100);
@@ -327,7 +330,7 @@ static void draw(int sel, int row, bool edit, const char *msg) {
                 const char *m[] = { T("Always", "Всегда"), "L2", "R2", T("L2 or R2", "L2 или R2") };
                 const char *c[] = { T("Calm", "Плавная"), T("Standard", "Стандарт"), T("Sharp", "Резкая") };
                 panel(1600, y + 6, 242, 40, 10, 0xFF23427C, 0xFF081230);
-                text(1622, y + 10, o->type == 2 ? m[(int)val[i]] : c[(int)val[i]], 0, 0xFF60D0FF, 1840);
+                text(1622, y + 10, o->type == 2 ? m[(int)val[i]] : val[i] < 0 ? T("Custom", "Своя") : c[(int)val[i]], 0, 0xFF60D0FF, 1840);
             }
         }
     }
@@ -419,20 +422,22 @@ int main(void) {
         int dx = !!(hit & ORBIS_PAD_BUTTON_RIGHT) - !!(hit & ORBIS_PAD_BUTTON_LEFT);
         if (hit & ORBIS_PAD_BUTTON_OPTIONS) { set_lang(lang ^ 1); scan(); msg = ""; }
         if (settings) {
-            srow = (srow + dy + 4) % 4;
+            srow = (srow + dy + 3) % 3;
             if (hit & ORBIS_PAD_BUTTON_CROSS) dx = 1;
             if (dx) {
                 if (srow == 0) { set_lang(lang ^ 1); scan(); msg = ""; }
                 else if (srow == 1) m_on = !m_on;
-                else if (srow == 2) m_key = (m_key + dx + 4) % 4;
-                else { m_hold += dx * 500; m_hold = m_hold < 500 ? 500 : m_hold > 5000 ? 5000 : m_hold; }
+                else { m_hold += dx * 500; m_hold = m_hold < 0 ? 0 : m_hold > MAX_HOLD_MS ? MAX_HOLD_MS : m_hold; }
             }
             if (hit & ORBIS_PAD_BUTTON_CIRCLE) { msg = menu_save() ? T("Saved", "Сохранено") : T("Save failed", "Ошибка записи"); settings = 0; }
         } else if (!edit && (hit & ORBIS_PAD_BUTTON_TRIANGLE)) {
             settings = 1; srow = 0; msg = "";
         } else if (ngames) {
             Game *g = &games[sel];
-            if (hit & ORBIS_PAD_BUTTON_SQUARE && plugin_edit(g->id, !g->on)) g->on = !g->on;
+            if (hit & ORBIS_PAD_BUTTON_SQUARE) {
+                if (plugin_edit("default", -1)) msg = T("Remove from [default] first", "Уберите из [default]");
+                else if (plugin_edit(g->id, !g->on)) g->on = !g->on;
+            }
             if (!edit) {
                 int page = !!(hit & ORBIS_PAD_BUTTON_R1) - !!(hit & ORBIS_PAD_BUTTON_L1);
                 sel += dy + page * PAGE;

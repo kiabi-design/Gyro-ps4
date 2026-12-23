@@ -1,5 +1,6 @@
 /* One source of defaults for the plugin, the in-game menu and the app. */
 #pragma once
+#define BIAS_PATH "/data/GoldHEN/gyroaim.bias" /* stored gyro calibration */
 #define DEF_ACTIVATION      0      /* 0 always, 1 L2, 2 R2, 3 L2 or R2 */
 #define DEF_SENS            1.0f
 #define DEF_DEAD_ZONE       0.02f

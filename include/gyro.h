@@ -1,6 +1,7 @@
 // Gyro-to-stick mapping, calibration/drift correction, and hotkey/state
 // handling for the gyro-aim plugin. See main.c for the scePad hook glue.
 #pragma once
+void gyro_recalibrate(void);
 
 #include <stdbool.h>
 #include <stdint.h>

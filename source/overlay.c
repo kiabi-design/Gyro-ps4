@@ -9,6 +9,7 @@
 #define PH 688
 #define BM_SZ (1024 + PW * PH)
 #define NBM 5
+#define LABEL 0xF000 /* between the tables and the bitmaps */
 
 typedef struct { uint32_t format, tiling, aspect, width, height, pitch, option, reserved; } VoAttr;
 int32_t sceGnmSubmitCommandBuffers(uint32_t, void **, uint32_t *, void **, uint32_t *);
@@ -50,7 +51,7 @@ static void make_v(uint32_t *v, const void *a, uint32_t bytes) {
 }
 
 /* Builds the draw commands for frame `index`; returns the number of dwords, 0 if it cannot draw. */
-static uint32_t build(uint32_t index, uint32_t **dcb) {
+static uint32_t build(uint32_t index, uint32_t **dcb, uint32_t done) { /* done != 0: signal when drawn */
     if (!mem || !menu_visible() || index >= 16 || !frames[index] || attr.width < 1280) return 0;
     uint32_t dfmt = (attr.format >> 24) == 0x80 ? 10 : (attr.format >> 24) == 0x88 ? 9 : 0;
     if (!dfmt) return 0;
@@ -91,6 +92,11 @@ static uint32_t build(uint32_t index, uint32_t **dcb) {
     *p++ = PKT3(0x15u, 4u, 1u); *p++ = (w + 7) / 8; *p++ = (h + 7) / 8; *p++ = 1; *p++ = 1;
     EVENT(0x407);
     ACQUIRE(0x80C40000);                /* write the result back */
+    if (done) { /* end-of-pipe write of `done` to the label */
+        uint64_t l = (uint64_t)(uintptr_t)(mem + LABEL);
+        *p++ = PKT3(0x47u, 5u, 0u); *p++ = 0x514; *p++ = (uint32_t)l;
+        *p++ = ((uint32_t)(l >> 32) & 0xFFFF) | (1u << 29); *p++ = done; *p++ = 0;
+    }
     return (uint32_t)(p - *dcb);
 }
 
@@ -103,7 +109,7 @@ static int splice(Submit *s, uint32_t count, void **dcb, uint32_t *dsz, void **c
     if (n < 64) return 0;
     uint32_t *tail = (uint32_t *)dcb[last] + n - 64;
     if (tail[0] != 0xC03E1000u || (tail[1] >> 8) != 0x687507u) return 0;
-    uint32_t *ours, len = build(index, &ours);
+    uint32_t *ours, len = build(index, &ours, 0);
     if (!len) return 0;
     memcpy(ours + len, tail, 256);
     for (uint32_t i = 0; i < count; i++) {
@@ -135,11 +141,15 @@ static int32_t sceGnmSubmitAndFlipCommandBuffersForWorkload_hook(uint32_t wl, ui
 }
 /* games that flip through VideoOut */
 static int32_t sceVideoOutSubmitFlip_hook(int32_t h, int32_t index, int32_t mode, int64_t arg) {
-    uint32_t *ours, len = build((uint32_t)index, &ours);
+    static uint32_t seq;
+    if (!++seq) seq = 1;
+    uint32_t *ours, len = build((uint32_t)index, &ours, seq);
     if (len) {
         void *d[1] = { ours }, *c[1] = { NULL };
         uint32_t ds[1] = { len * 4 }, cs[1] = { 0 };
-        sceGnmSubmitCommandBuffers(1, d, ds, c, cs);
+        /* A CPU flip does not wait for the GPU: without this the top of the menu flickers. */
+        if (!sceGnmSubmitCommandBuffers(1, d, ds, c, cs))
+            for (int i = 0; i < 200 && *(volatile uint32_t *)(mem + LABEL) != seq; i++) sceKernelUsleep(100);
     }
     return HOOK_CONTINUE(sceVideoOutSubmitFlip, int32_t (*)(int32_t, int32_t, int32_t, int64_t), h, index, mode, arg);
 }

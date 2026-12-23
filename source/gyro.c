@@ -155,7 +155,8 @@ static float g_delta_ema[3] = { 0, 0, 0 };  // smoothed |sample-to-sample delta|
 #define CALIB_US         2000000ULL
 #define CALIB_MAX_US    10000000ULL
 #define CALIB_MIN_SAMPLES 60
-#define CALIB_MAX_SPREAD 0.15f    /* rad/s; more than this means it was moved */
+#define CALIB_MAX_SPREAD 0.35f    /* rad/s; allows hand tremor, not deliberate moves */
+#define CALIB_MAX_BIAS   0.2f     /* a larger average is rotation, not sensor bias */
 #define TOUCH_HOLD_US    1000000ULL
 #define REST_US          1000000ULL
 #define SAMPLE_US        4000ULL  /* BiasSettleSamples are 4 ms units */
@@ -400,6 +401,8 @@ bool gyro_profile_load(const char* ini_path, const char* title_id, GyroProfile* 
     return true;
 }
 
+static void load_bias(void);
+
 void gyro_state_init(const GyroProfile* profile) {
     g_profile = *profile;
     g_calibrated = false;
@@ -437,6 +440,7 @@ void gyro_state_init(const GyroProfile* profile) {
     g_stick_prev_valid = false;
     memset(g_stick_delta_ema, 0, sizeof(g_stick_delta_ema));
     g_stick_stationary_timer = 0;
+    load_bias();
 }
 
 void gyro_set_profile(const GyroProfile* profile) {
@@ -449,6 +453,23 @@ GyroProfile gyro_get_profile(void) {
 
 GyroDebug gyro_get_debug(void) {
     return g_debug;
+}
+
+static void load_bias(void) {
+    float b[3];
+    FILE *f = fopen(BIAS_PATH, "r");
+    if (!f) return;
+    if (fscanf(f, "%f %f %f", &b[0], &b[1], &b[2]) == 3 && fabsf(b[0]) < 1 && fabsf(b[1]) < 1 && fabsf(b[2]) < 1) {
+        for (int i = 0; i < 3; i++) g_bias[i] = g_calibrated_bias[i] = b[i];
+        g_calibrated = true;
+    }
+    fclose(f);
+}
+static void save_bias(void) {
+    FILE *f = fopen(BIAS_PATH, "w");
+    if (!f) return;
+    fprintf(f, "%f %f %f\n", g_bias[0], g_bias[1], g_bias[2]);
+    fclose(f);
 }
 
 static void start_recalibration(void) {
@@ -474,6 +495,7 @@ static void start_recalibration(void) {
     g_drift_fail_consecutive = 0;
     g_drift_fail_flash = 0;
 }
+void gyro_recalibrate(void) { start_recalibration(); }
 
 static void set_lightbar(int32_t handle, LightbarState state) {
     if (state == g_lightbar_state) {
@@ -790,8 +812,15 @@ void gyro_process_sample(int32_t handle, ScePadData* pData) {
         for (int i = 0; i < 3; i++) g_calib_sum[i] += v[i];
         g_calib_count++;
         if (g_calib_count >= CALIB_MIN_SAMPLES && now - g_calib_start >= CALIB_US) {
+            for (int i = 0; i < 3; i++) if (fabsf(g_calib_sum[i] / (float)g_calib_count) > CALIB_MAX_BIAS) moved = true;
+            if (moved && now - g_calib_first < CALIB_MAX_US) {
+                g_calib_count = 0;
+                memset(g_calib_sum, 0, sizeof(g_calib_sum));
+                return;
+            }
             for (int i = 0; i < 3; i++) g_bias[i] = g_calibrated_bias[i] = g_calib_sum[i] / (float)g_calib_count;
             g_calibrated = true;
+            if (!moved) save_bias();
             log_info("gyro calibration complete: bias=[%f %f %f]\n", g_bias[0], g_bias[1], g_bias[2]);
         }
         return;

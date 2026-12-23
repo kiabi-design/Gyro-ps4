@@ -9,7 +9,7 @@
 #include "settings.h"
 
 #define CFG "/data/GoldHEN/gyroaim.ini"
-#define ITEMS 13
+#define ITEMS 14
 #define PW 512
 #define PH 688
 
@@ -18,7 +18,7 @@ uint64_t sceKernelGetProcessTime(void);
 static char title[16];
 static int ru = 1, is_open, sel, wait_release;
 static uint64_t since;
-static unsigned last, combo = MENU_COMBO;
+static unsigned combo = MENU_COMBO;
 static uint64_t hold_us = DEF_HOLD_MS * 1000ULL;
 static unsigned dirty;
 static int enabled = 1;
@@ -44,6 +44,7 @@ typedef struct { const char *key, *en, *ru; int type; size_t off; float step, lo
 #define F(x) offsetof(GyroProfile, x)
 static const Item items[ITEMS] = {
     { "Enabled", "Gyro", "Гироскоп", 1, F(enabled), 0, 0, 0 },
+    { "", "Calibrate gamepad", "Калибровать геймпад", 6, 0, 0, 0, 0 },
     { "ActivationMode", "Activation", "Когда работает", 2, F(activation), 0, 0, 0 },
     { "SensitivityH", "Sensitivity H", "Чувств. по горизонт.", 0, F(sensitivity_h), 0.05f, 0.1f, 4 },
     { "SensitivityV", "Sensitivity V", "Чувств. по вертик.", 0, F(sensitivity_v), 0.05f, 0.1f, 4 },
@@ -78,6 +79,7 @@ static void change(int d) {
     const Item *it = &items[sel];
     char *at = (char *)&p + it->off;
     if (it->type == 0) { float v = *(float *)at + d * it->step; *(float *)at = v < it->lo ? it->lo : v > it->hi ? it->hi : v; }
+    else if (it->type == 6) return;
     else if (it->type == 1) *(bool *)at = !*(bool *)at;
     else if (it->type == 2) p.activation = (p.activation + d + 4) % 4;
     else if (it->type == 3) set_curve(&p, (curve_of(&p) + d + 3) % 3);
@@ -95,6 +97,7 @@ static void value(const GyroProfile *p, int i, char *out, int cap) {
     else if (it->type == 2) { const char *m[] = { ru ? "Постоянно" : "Always", "L2", "R2", ru ? "L2 или R2" : "L2 or R2" }; snprintf(out, cap, "%s", m[p->activation & 3]); }
     else if (it->type == 3) { const char *m[] = { ru ? "Плавная" : "Calm", ru ? "Стандарт" : "Standard", ru ? "Резкая" : "Sharp" }; int c = curve_of(p); snprintf(out, cap, "%s", c < 0 ? (ru ? "Своя" : "Custom") : m[c]); }
     else if (it->type == 4) snprintf(out, cap, "%s", *(const int *)at ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"));
+    else if (it->type == 6) snprintf(out, cap, "%s", ru ? "Нажми X" : "Press X");
     else snprintf(out, cap, "%d", *(const int *)at);
 }
 
@@ -144,12 +147,12 @@ void menu_render(uint8_t *bm, int swap_rb) {
     text(360, 14, title, 0, 2);
     GyroProfile p = gyro_get_profile();
     for (int i = 0; i < ITEMS; i++) {
-        int y = 56 + i * 43, bg = i == sel ? 2 : 1;
-        box(12, y, PW - 24, 40, 12, bg);
-        text(24, y + 4, ru ? items[i].ru : items[i].en, bg, 0);
+        int y = 56 + i * 40, bg = i == sel ? 2 : 1;
+        box(12, y, PW - 24, 37, 12, bg);
+        text(24, y + 2, ru ? items[i].ru : items[i].en, bg, 0);
         char v[32];
         value(&p, i, v, sizeof v);
-        text(360, y + 4, v, bg, 1);
+        text(360, y + 2, v, bg, 1);
     }
     text(24, 620, ru ? "↑↓ выбор   ←→ изменить" : "↑↓ select   ←→ change", 0, 2);
     text(24, 650, ru ? "△ сброс   ○ сохранить и закрыть" : "△ reset   ○ save and close", 0, 2);
@@ -161,7 +164,7 @@ static void save(void) {
     if (!t) return;
     ini_table_read_from_file(t, CFG);
     for (int i = 0; i < ITEMS; i++) {
-        if (!(dirty & (1u << i))) continue; /* keep what the user did not touch */
+        if (!(dirty & (1u << i)) || items[i].type == 6) continue; /* keep what the user did not touch */
         const Item *it = &items[i];
         const char *at = (const char *)&p + it->off;
         char s[64];
@@ -184,8 +187,14 @@ static void save(void) {
 bool menu_step(ScePadData *d) {
     if (!enabled || !d->connected) return false;
     uint64_t now = sceKernelGetProcessTime();
-    unsigned b = d->buttons, hit = b & ~last;
-    last = b;
+    /* A button counts as newly pressed only after 60 ms unseen: games that mix
+       buffered and live pad reads would otherwise toggle a switch twice. */
+    static uint64_t down_at[32];
+    unsigned b = d->buttons, hit = 0;
+    for (int i = 0; i < 32; i++) if (b & (1u << i)) {
+        if (now - down_at[i] > 60000) hit |= 1u << i;
+        down_at[i] = now;
+    }
     if (!is_open) {
         if (wait_release) { if (b) goto swallow; wait_release = 0; return false; }
         if ((b & combo) != combo) { since = 0; return false; }
@@ -196,6 +205,10 @@ bool menu_step(ScePadData *d) {
         int dy = !!(hit & SCE_PAD_BUTTON_DOWN) - !!(hit & SCE_PAD_BUTTON_UP);
         int dx = !!(hit & SCE_PAD_BUTTON_RIGHT) - !!(hit & SCE_PAD_BUTTON_LEFT);
         if (dy) sel = (sel + dy + ITEMS) % ITEMS;
+        if (items[sel].type == 6 && (hit & SCE_PAD_BUTTON_CROSS)) { /* close; calibration runs in game */
+            is_open = 0; since = 0; wait_release = 1; save(); gyro_recalibrate();
+            goto swallow;
+        }
         if (!dx && (hit & SCE_PAD_BUTTON_CROSS)) dx = 1;
         if (dx) change(dx);
         if (hit & SCE_PAD_BUTTON_TRIANGLE) { GyroProfile p; gyro_profile_set_defaults(&p); gyro_set_profile(&p); dirty = (1u << ITEMS) - 1; }

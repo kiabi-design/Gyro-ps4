@@ -2,8 +2,8 @@
 # Needs OO_PS4_TOOLCHAIN, GOLDHEN_SDK, clang, lld, python3-pil. Run from the repo root.
 set -e
 T=$OO_PS4_TOOLCHAIN; BIN=$T/bin/linux; O=$PWD/build/pkg
-make
 python3 tools/gen_assets.py
+make LIBS="-lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule -lScePad -lSceGnmDriver -lSceVideoOut"
 rm -rf $O; mkdir -p $O/sce_sys/about $O/sce_module out
 CF="--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -isysroot $T -isystem $T/include -I$GOLDHEN_SDK/include -Iinclude -Iapp"
 J=$PWD/build/libjbc

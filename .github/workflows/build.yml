@@ -1,0 +1,32 @@
+name: Build PKG
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04   # PkgTool.Core needs libssl1.1
+    env:
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+    steps:
+      - name: Dependencies
+        run: |
+          apt-get update
+          apt-get install -y clang lld llvm make git curl ca-certificates libssl1.1 python3-pil fonts-dejavu-core
+      - uses: actions/checkout@v4
+      - name: Toolchain and GoldHEN SDK
+        run: |
+          mkdir -p /opt/oo && cd /opt/oo
+          URL=$(curl -s https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/tags/v0.5.4 | grep -o 'https://[^"]*\.tar\.gz' | head -1)
+          curl -L "$URL" | tar xz
+          T=$(dirname $(find /opt/oo -name link.x | head -1))
+          chmod +x $T/bin/linux/*
+          git clone --depth 1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK /opt/gh
+          echo "OO_PS4_TOOLCHAIN=$T" >> $GITHUB_ENV
+          echo "GOLDHEN_SDK=/opt/gh" >> $GITHUB_ENV
+      - name: Build SDK
+        run: make -C /opt/gh
+      - name: Build PKG
+        run: bash app/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gyro-aim-pkg
+          path: out/*.pkg

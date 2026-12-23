@@ -1,6 +1,7 @@
 /* Draws the menu bitmap onto the game's frame with a compute pass (method from VCFG, MIT). */
 #include <Common.h>
 #include <orbis/libkernel.h>
+#include <stdbool.h>
 #include <string.h>
 #include "osd8.h"
 

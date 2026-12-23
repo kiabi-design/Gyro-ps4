@@ -22,7 +22,7 @@
 #define PKG "/data/GoldHEN/gyro_update.pkg"
 #define CONTENT_ID "IV0000-GYRO00001_00-GYROAIM000000000"
 
-volatile int up_state, up_percent, up_error;
+volatile int up_state, up_percent, up_error, up_step; /* step: 0 net, 1-4 install */
 char up_version[32];
 static char url[1024];
 static int http_ctx, tmpl, user_id;
@@ -137,7 +137,9 @@ static bool install(void) {
     up_state = UP_INSTALLING;
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_APP_INST_UTIL);
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_BGFT);
+    up_step = 1;
     TRY(sceAppInstUtilInitialize());
+    up_step = 2;
     static OrbisBgftInitParams init;
     if (!init.heap) {
         init.heapSize = 1024 * 1024;
@@ -146,6 +148,8 @@ static bool install(void) {
     }
     OrbisBgftDownloadParamEx p;
     memset(&p, 0, sizeof p);
+    p.params.packageType = "PS4GD"; /* CATEGORY "gd" from param.sfo */
+    p.params.packageSubType = "";
     p.params.userId = user_id;
     p.params.entitlementType = 5;
     p.params.id = CONTENT_ID;
@@ -156,7 +160,9 @@ static bool install(void) {
     p.params.option = ORBIS_BGFT_TASK_OPT_DISABLE_CDN_QUERY_PARAM;
     p.params.packageSize = (uint32_t)size;
     OrbisBgftTaskId task = -1;
+    up_step = 3;
     TRY(sceBgftServiceIntDownloadRegisterTaskByStorageEx(&p, &task));
+    up_step = 4;
     TRY(sceBgftServiceDownloadStartTask(task));
     return true;
 }
@@ -170,7 +176,7 @@ static void *install_thread(void *arg) {
 
 static void start(void *(*fn)(void *), int state) {
     pthread_t t;
-    up_state = state; up_error = 0; up_percent = 0;
+    up_state = state; up_error = 0; up_percent = 0; up_step = 0;
     if (pthread_create(&t, NULL, fn, NULL)) up_state = UP_FAILED;
     else pthread_detach(t);
 }

@@ -13,6 +13,7 @@
 #include <orbis/SystemService.h>
 #include "config.h"
 #include "font.h"
+#include <math.h>
 #include "settings.h"
 #include "update.h"
 
@@ -101,6 +102,7 @@ static void load_name(Game *g) {
 }
 
 /* ---- plugins.ini: add/remove our line, keep everything else ---- */
+static ini_table_s *ini;
 static bool plugin_edit(const char *id, int set) { /* set: -1 query, 0 remove, 1 add */
     char *src = slurp(PLUGINS, NULL), head[16];
     FILE *out = NULL;
@@ -131,6 +133,12 @@ static bool plugin_edit(const char *id, int set) { /* set: -1 query, 0 remove, 1
 }
 
 static int cmp(const void *a, const void *b) { return strcmp(((const Game *)a)->name, ((const Game *)b)->name); }
+static bool has_plugin(const char *id) { return plugin_edit("default", -1) || plugin_edit(id, -1); }
+static bool ini_on(const char *id) {
+    const char *s = ini_table_get_entry(ini, id, "Enabled");
+    if (!s) s = ini_table_get_entry(ini, "default", "Enabled");
+    return !s || !strcmp(s, "true") || !strcmp(s, "1");
+}
 static void scan(void) {
     const char *roots[] = { "/user/app", "/mnt/ext0/user/app", "/mnt/ext1/user/app" };
     ngames = 0;
@@ -143,7 +151,7 @@ static void scan(void) {
             Game *g = &games[ngames];
             memcpy(g->id, e->d_name, 10);
             load_name(g);
-            g->on = plugin_edit("default", -1) || plugin_edit(g->id, -1);
+            g->on = has_plugin(g->id) && ini_on(g->id);
             ngames++;
         }
         closedir(d);
@@ -155,6 +163,7 @@ static void scan(void) {
 typedef struct { const char *key, *en, *ru; float min, max, step, def; int type; } Opt; /* 0 num, 1 bool, 2 mode, 3 curve, 4 flick */
 static const Opt opts[] = {
     { "Enabled", "Gyro aiming", "Гироскоп", 0, 1, 1, 1, 1 },
+    { "", "Calibrate gamepad (hold still)", "Калибровать геймпад (не двигать)", 0, 0, 0, 0, 5 },
     { "ActivationMode", "Activation", "Когда работает", 0, 3, 1, DEF_ACTIVATION, 2 },
     { "SensitivityH", "Horizontal sensitivity", "Чувствительность по горизонтали", 0.1f, 4, 0.05f, DEF_SENS, 0 },
     { "SensitivityV", "Vertical sensitivity", "Чувствительность по вертикали", 0.1f, 4, 0.05f, DEF_SENS, 0 },
@@ -171,7 +180,6 @@ static const Opt opts[] = {
 #define NOPT (int)(sizeof opts / sizeof *opts)
 static const char *curves[] = { CURVE_CALM, CURVE_STANDARD, CURVE_SHARP };
 static float val[NOPT], orig[NOPT];
-static ini_table_s *ini;
 
 static void load_game(const char *id) {
     for (int i = 0; i < NOPT; i++) {
@@ -187,13 +195,14 @@ static void load_game(const char *id) {
         else val[i] = atof(s);
         if (o->type == 2 && (val[i] < 0 || val[i] > 3)) val[i] = DEF_ACTIVATION;
     }
+    if (!has_plugin(id)) val[0] = 0; /* gyro is off until the plugin is added */
     memcpy(orig, val, sizeof val);
 }
 static bool save_game(const char *id) {
     for (int i = 0; i < NOPT; i++) {
         char s[64];
         int t = opts[i].type;
-        if (val[i] == orig[i] || (t == 3 && val[i] < 0)) continue;
+        if (t == 5 || val[i] == orig[i] || (t == 3 && val[i] < 0)) continue;
         if (t == 1) snprintf(s, sizeof s, "%s", val[i] ? "true" : "false");
         else if (t == 3) {
             snprintf(s, sizeof s, "%s", curves[(int)val[i]]);
@@ -203,6 +212,39 @@ static bool save_game(const char *id) {
         ini_table_create_entry(ini, id, opts[i].key, s);
     }
     return ini_table_write_to_file(ini, CFG);
+}
+
+/* The Enabled switch applies at once; the first "on" also adds the plugin. */
+static bool set_gyro(Game *g, bool on) {
+    if (on && !has_plugin(g->id) && !plugin_edit(g->id, 1)) return false;
+    ini_table_create_entry(ini, g->id, "Enabled", on ? "true" : "false");
+    if (!ini_table_write_to_file(ini, CFG)) return false;
+    g->on = on;
+    val[0] = orig[0] = on;
+    return true;
+}
+
+/* ---- one-click calibration: the plugin loads the stored result at game start ---- */
+static int cal_state, cal_n; /* 0 idle, 1 running, 2 done, 3 moved, 4 write failed */
+static uint64_t cal_start;
+static float cal_sum[3], cal_lo[3], cal_hi[3];
+static void cal_step(const OrbisPadData *p, uint64_t ms) {
+    if (cal_state != 1 || ms - cal_start < 1000) return; /* let the button press settle */
+    float v[3] = { p->vel.x, p->vel.y, p->vel.z };
+    for (int i = 0; i < 3; i++) {
+        if (!cal_n || v[i] < cal_lo[i]) cal_lo[i] = v[i];
+        if (!cal_n || v[i] > cal_hi[i]) cal_hi[i] = v[i];
+        cal_sum[i] += v[i];
+        if (cal_hi[i] - cal_lo[i] > 0.35f) { cal_state = 3; return; }
+    }
+    cal_n++;
+    if (ms - cal_start < 3000) return;
+    for (int i = 0; i < 3; i++) if (fabsf(cal_sum[i] / cal_n) > 0.2f) { cal_state = 3; return; }
+    FILE *f = fopen(BIAS_PATH, "w");
+    cal_state = 4;
+    if (!f) return;
+    fprintf(f, "%f %f %f\n", cal_sum[0] / cal_n, cal_sum[1] / cal_n, cal_sum[2] / cal_n);
+    if (!fclose(f)) cal_state = 2;
 }
 
 static void box(int x, int y, int w, int h, int r, uint32_t c) { /* rounded rectangle */
@@ -258,7 +300,7 @@ static void up_text(char *b, int cap) {
     case UP_AVAILABLE: snprintf(b, cap, "%s %s", T("Install", "Установить"), up_version); break;
     case UP_DOWNLOADING: snprintf(b, cap, "%s %d%%", T("Downloading", "Загрузка"), up_percent); break;
     case UP_INSTALLING: snprintf(b, cap, "%s", T("Installing", "Установка")); break;
-    case UP_FAILED: snprintf(b, cap, "%s 0x%X", T("Error", "Ошибка"), (unsigned)up_error); break;
+    case UP_FAILED: snprintf(b, cap, "%s %d: 0x%X", T("Error, step", "Ошибка, шаг"), up_step, (unsigned)up_error); break;
     default: snprintf(b, cap, "%s", T("Check", "Проверить"));
     }
 }
@@ -291,7 +333,7 @@ static void draw_settings(void) {
         text(1130, y + 20, vals[i], 0, 0xFF60D0FF, 1510);
     }
     text(1300, 205, ver, 0, 0xFF8FA0C0, 1540);
-    text(400, 680, T("Menu changes apply at the next game start", "Настройки меню действуют после перезапуска игры"), 0, 0xFF8FA0C0, W);
+    text(400, 690, T("Menu changes apply at the next game start", "Настройки меню действуют после перезапуска игры"), 0, 0xFF8FA0C0, W);
     panel(40, 992, 1840, 70, 24, 0xFF1A3A78, 0xFF07112A);
     int x = hint(60, "↕", T("Select", "Выбор"));
     x = hint(x, "↔", T("Change", "Изменить"));
@@ -331,39 +373,41 @@ static void draw(int sel, int row, bool edit, const char *msg) {
         char b[96];
         panel(710, 150, 1170, 100, 24, 0xFF1C5ACB, 0xFF0A1838);
         text(740, 152, games[sel].name, 1, 0xFFFFFFFF, 1860);
-        snprintf(b, sizeof b, "%s  |  %s", games[sel].id, games[sel].on ? T("Plugin added", "Плагин добавлен") : T("Plugin not added", "Плагин не добавлен"));
+        snprintf(b, sizeof b, "%s  |  %s", games[sel].id, games[sel].on ? T("Gyro on", "Гироскоп включён") : T("Gyro off", "Гироскоп выключен"));
         text(742, 212, b, 0, games[sel].on ? 0xFF30E8B0 : 0xFF8FA0C0, W);
         panel(710, 258, 1170, 722, 24, 0xFF1A3A78, 0xFF07112A);
-        static const char *icons[] = { "◎", "↻", "↔", "↕", "↗", "◉", "≈", "▼", "⊕", "⇄", "⇅", "Z", "↯" };
+        static const char *icons[] = { "◎", "⊕", "↻", "↔", "↕", "↗", "◉", "≈", "▼", "⊕", "⇄", "⇅", "Z", "↯" };
         for (int i = 0; i < NOPT; i++) {
             const Opt *o = &opts[i];
-            int y = 266 + i * 54;
+            int y = 266 + i * 50;
             bool cur = edit && i == row;
             uint32_t bg = cur ? 0xFF0E4AB0 : 0xFF0C1B3C;
-            panel(722, y, 1146, 51, 12, cur ? 0xFF38C0FF : 0xFF17305E, bg);
-            text(744, y + 9, icons[i], 0, 0xFF30B8FF, W);
-            text(796, y + 9, T(o->en, o->ru), 0, 0xFFFFFFFF, 1340);
-            if (o->type == 1 || o->type == 4) {
-                box(1766, y + 9, 76, 34, 17, val[i] ? 0xFF1078FF : 0xFF2C3858);
+            panel(722, y, 1146, 47, 12, cur ? 0xFF38C0FF : 0xFF17305E, bg);
+            text(744, y + 7, icons[i], 0, 0xFF30B8FF, W);
+            text(796, y + 7, T(o->en, o->ru), 0, 0xFFFFFFFF, 1340);
+            if (o->type == 5) {
+                const char *cals[] = { T("Press ✕", "Нажмите ✕"), T("Hold still...", "Замрите..."), T("Done", "Готово"), T("Moved, retry", "Двигали, ещё раз"), T("Write failed", "Ошибка записи") };
+                text(1500, y + 7, cals[cal_state], 0, 0xFF60D0FF, 1860);
+            } else if (o->type == 1 || o->type == 4) {
+                box(1766, y + 7, 76, 34, 17, val[i] ? 0xFF1078FF : 0xFF2C3858);
                 box(val[i] ? 1811 : 1770, y + 13, 26, 26, 13, 0xFFFFFFFF);
             } else if (o->type == 0) {
                 int fill = (int)(380 * (val[i] - o->min) / (o->max - o->min));
-                box(1360, y + 22, 380, 8, 4, 0xFF1D2C52);
-                if (fill > 8) box(1360, y + 22, fill, 8, 4, 0xFF18A8FF);
-                box(1350 + (fill < 0 ? 0 : fill), y + 16, 20, 20, 10, 0xFFE8F4FF);
+                box(1360, y + 20, 380, 8, 4, 0xFF1D2C52);
+                if (fill > 8) box(1360, y + 20, fill, 8, 4, 0xFF18A8FF);
+                box(1350 + (fill < 0 ? 0 : fill), y + 14, 20, 20, 10, 0xFFE8F4FF);
                 snprintf(b, sizeof b, o->step < 1 ? "%.3f" : "%.0f", val[i]);
-                text(1766, y + 9, b, 0, 0xFF60D0FF, W);
+                text(1766, y + 7, b, 0, 0xFF60D0FF, W);
             } else {
                 const char *m[] = { T("Always", "Всегда"), "L2", "R2", T("L2 or R2", "L2 или R2") };
                 const char *c[] = { T("Calm", "Плавная"), T("Standard", "Стандарт"), T("Sharp", "Резкая") };
-                panel(1600, y + 6, 242, 40, 10, 0xFF23427C, 0xFF081230);
-                text(1622, y + 10, o->type == 2 ? m[(int)val[i]] : val[i] < 0 ? T("Custom", "Своя") : c[(int)val[i]], 0, 0xFF60D0FF, 1840);
+                panel(1600, y + 4, 242, 39, 10, 0xFF23427C, 0xFF081230);
+                text(1622, y + 8, o->type == 2 ? m[(int)val[i]] : val[i] < 0 ? T("Custom", "Своя") : c[(int)val[i]], 0, 0xFF60D0FF, 1840);
             }
         }
     }
     panel(40, 992, 1840, 70, 24, 0xFF1A3A78, 0xFF07112A);
     int hx = hint(60, "✕", edit ? T("Change", "Изменить") : T("Open", "Открыть"));
-    hx = hint(hx, "□", T("Plugin", "Плагин"));
     if (edit) { hx = hint(hx, "△", T("Reset", "Сбросить")); hx = hint(hx, "○", T("Save and back", "Сохранить и назад")); }
     else { hx = hint(hx, "↕", T("Select", "Выбор")); hx = hint(hx, "△", T("Settings", "Настройки")); }
     text(1690, 1011, T("OPTIONS: RU", "OPTIONS: EN"), 0, 0xFF8FA0C0, W);
@@ -444,6 +488,7 @@ int main(void) {
             if (abs(sx) > abs(sy)) { if (sx > 64) b |= ORBIS_PAD_BUTTON_RIGHT; else if (sx < -64) b |= ORBIS_PAD_BUTTON_LEFT; }
             else { if (sy > 64) b |= ORBIS_PAD_BUTTON_DOWN; else if (sy < -64) b |= ORBIS_PAD_BUTTON_UP; }
         }
+        if (cal_state == 1) { cal_step(&p, now_ms()); if (cal_state != 1) dirty = true; }
         unsigned hit = b & ~last;
         unsigned rep = b & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1);
         if (b != last) repeat_at = now_ms() + 350;                     /* delay before repeating */
@@ -475,31 +520,33 @@ int main(void) {
             settings = 1; srow = 0; msg = "";
         } else if (ngames) {
             Game *g = &games[sel];
-            if (hit & ORBIS_PAD_BUTTON_SQUARE) {
-                if (plugin_edit("default", -1)) msg = T("Remove from [default] first", "Уберите из [default]");
-                else if (plugin_edit(g->id, !g->on)) g->on = !g->on;
-            }
             if (!edit) {
                 int page = !!(hit & ORBIS_PAD_BUTTON_R1) - !!(hit & ORBIS_PAD_BUTTON_L1);
                 sel += dy + page * PAGE;
                 sel = sel < 0 ? 0 : sel >= ngames ? ngames - 1 : sel;
                 if (hit & ORBIS_PAD_BUTTON_CROSS) {
                     g = &games[sel];
-                    if (!g->on) g->on = plugin_edit(g->id, 1);
-                    load_game(g->id); edit = true; row = 0; msg = "";
+                    load_game(g->id); edit = true; row = 0; msg = ""; cal_state = 0;
                 }
             } else {
                 const Opt *o = &opts[row];
                 row = (row + dy + NOPT) % NOPT;
                 o = &opts[row];
                 if (hit & ORBIS_PAD_BUTTON_CROSS) dx = 1;
-                if (dx) {
+                if (o->type == 5) {
+                    if ((hit & ORBIS_PAD_BUTTON_CROSS) && cal_state != 1) {
+                        cal_state = 1; cal_n = 0; cal_start = now_ms();
+                        memset(cal_sum, 0, sizeof cal_sum);
+                    }
+                } else if (dx && row == 0) {
+                    if (!set_gyro(g, !val[0])) msg = T("Save failed", "Ошибка записи");
+                } else if (dx) {
                     val[row] += dx * o->step;
                     bool wrap = o->type != 0;
                     if (val[row] > o->max + 0.0001f) val[row] = wrap ? o->min : o->max;
                     if (val[row] < o->min) val[row] = wrap ? o->max : o->min;
                 }
-                if (hit & ORBIS_PAD_BUTTON_TRIANGLE) for (int i = 0; i < NOPT; i++) val[i] = opts[i].def;
+                if (hit & ORBIS_PAD_BUTTON_TRIANGLE) for (int i = 1; i < NOPT; i++) val[i] = opts[i].def;
                 if (hit & ORBIS_PAD_BUTTON_CIRCLE) {
                     msg = save_game(g->id) ? T("Saved", "Сохранено") : T("Save failed", "Ошибка записи");
                     edit = false;

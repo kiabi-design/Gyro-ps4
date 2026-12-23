@@ -19,6 +19,9 @@
 #include "gyro.h"
 #include "pad.h"
 
+void menu_init(const char* title_id);
+bool menu_step(ScePadData* pData);
+
 attr_public const char* g_pluginName = "gyro_aim";
 attr_public const char* g_pluginDesc = "Gyro-to-stick aim assist for games without native gyro support";
 attr_public const char* g_pluginAuth = "(you)";
@@ -43,7 +46,7 @@ int32_t scePadRead_hook(int32_t handle, ScePadData* pData, int32_t num) {
         return ret;
     }
     for (int i = 0; i < ret; i++) {
-        gyro_process_sample(handle, &pData[i]);
+        if (!menu_step(&pData[i])) gyro_process_sample(handle, &pData[i]);
     }
     return ret;
 }
@@ -53,7 +56,7 @@ int32_t scePadReadState_hook(int32_t handle, ScePadData* pData) {
     if (ret != 0) {
         return ret;
     }
-    gyro_process_sample(handle, pData);
+    if (!menu_step(pData)) gyro_process_sample(handle, pData);
     return ret;
 }
 
@@ -95,6 +98,8 @@ s32 attr_public plugin_load(s32 argc, const char* argv[]) {
     } else {
         log_info("sys_sdk_proc_info failed; proceeding with [default] profile only\n");
     }
+
+    menu_init(title_id);
 
     GyroProfile profile;
     gyro_profile_set_defaults(&profile);

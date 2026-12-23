@@ -244,7 +244,7 @@ void gyro_profile_set_defaults(GyroProfile* profile) {
     profile->dead_zone_bias_ramp_scale = 4.0f;
     profile->trigger_threshold = 250;
     profile->activation = 0;
-    profile->gyro_toggle_buttons = SCE_PAD_BUTTON_L3 | SCE_PAD_BUTTON_R3;
+    profile->gyro_toggle_buttons = 0; /* L3+R3 opens the in-game menu */
     set_default_gain(profile->gain_rates_h, profile->gain_values_h, &profile->gain_count_h);
     profile->lowpass_alpha = 0.5f;
     // Task 1: damping is now interpolation-based (fraction moved toward

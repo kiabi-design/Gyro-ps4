@@ -10,7 +10,7 @@
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 #include <orbis/SystemService.h>
-#include <Syscall.h>
+#include "jailbreak.h"
 #include "config.h"
 #include "font.h"
 
@@ -261,8 +261,14 @@ static void copy_prx(void) {
 }
 
 int main(void) {
-    struct jailbreak_backup jb;
-    bool jail = sys_sdk_jailbreak(&jb) == 0;
+    /* leave the app sandbox so /user/app and /data/GoldHEN are reachable */
+    struct jbc_cred cred;
+    jbc_get_cred(&cred);
+    jbc_jailbreak_cred(&cred);
+    jbc_set_cred(&cred);
+    DIR *probe = opendir("/user/app");
+    bool jail = probe != NULL;
+    if (probe) closedir(probe);
     video_init();
     sceUserServiceInitialize(NULL);
     int user = 0;

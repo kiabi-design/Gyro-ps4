@@ -1,6 +1,6 @@
 from PIL import Image, ImageDraw, ImageFont
 F='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
-cps=list(range(32,127))+list(range(0x400,0x460))
+cps=list(range(32,127))+list(range(0xA0,0x100))+list(range(0x400,0x460))+[ord(c) for c in '–—‘’“”•…™←↑→↓△□○✕↔↕↻↗↯⇄⇅≈◎◉▼⊕']
 out=['typedef struct{int cp,w;const unsigned char*a;}Glyph;',f'#define NGLYPH {len(cps)}']
 for n,size in enumerate((24,44)):
     f=ImageFont.truetype(F,size); h=int(size*1.3); tab=[]

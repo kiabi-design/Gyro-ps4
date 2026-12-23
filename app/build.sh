@@ -6,10 +6,13 @@ make
 python3 tools/gen_assets.py
 rm -rf $O; mkdir -p $O/sce_sys/about $O/sce_module out
 CF="--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -isysroot $T -isystem $T/include -I$GOLDHEN_SDK/include -Iinclude -Iapp"
-clang $CF -c app/main.c -o $O/main.o
+J=$PWD/build/libjbc
+[ -d $J ] || git clone --depth 1 https://github.com/sleirsgoevy/ps4-libjbc $J
+for f in $J/*.c; do clang $CF -I$J -c $f -o $O/jbc_$(basename $f .c).o; done
+clang $CF -I$J -c app/main.c -o $O/main.o
 clang $CF -c source/config.c -o $O/config.o
-ld.lld -m elf_x86_64 -pie --script $T/link.x --eh-frame-hdr -o $O/app.elf -L$T/lib -L$GOLDHEN_SDK $T/lib/crt1.o $O/main.o $O/config.o \
-  -lGoldHEN_Hook -lc -lkernel -lSceVideoOut -lScePad -lSceUserService -lSceSystemService
+ld.lld -m elf_x86_64 -pie --script $T/link.x --eh-frame-hdr -o $O/app.elf -L$T/lib $T/lib/crt1.o $O/main.o $O/config.o $O/jbc_*.o \
+  -lc -lkernel -lSceVideoOut -lScePad -lSceUserService -lSceSystemService
 $BIN/create-fself -in=$O/app.elf -out=$O/app.oelf --eboot $O/eboot.bin --paid 0x3800000000000011
 cp build/prx_final/gyro_aim.prx app/icon0.png $O/; mv $O/icon0.png $O/sce_sys/
 S=$(dirname $(find $T/samples -name right.sprx | head -1))/../..

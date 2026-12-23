@@ -21,6 +21,8 @@
 
 void menu_init(const char* title_id);
 bool menu_step(ScePadData* pData);
+void overlay_load(void);
+void overlay_unload(void);
 
 attr_public const char* g_pluginName = "gyro_aim";
 attr_public const char* g_pluginDesc = "Gyro-to-stick aim assist for games without native gyro support";
@@ -117,12 +119,14 @@ s32 attr_public plugin_load(s32 argc, const char* argv[]) {
     }
 
     gyro_state_init(&profile);
+    overlay_load();
 
     return 0;
 }
 
 s32 attr_public plugin_unload(s32 argc, const char* argv[]) {
     log_info("<%s Ver.0x%08x> %s\n", g_pluginName, g_pluginVersion, __func__);
+    overlay_unload();
     UNHOOK(scePadRead);
     UNHOOK(scePadReadState);
 

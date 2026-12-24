@@ -21,6 +21,14 @@ gyro-aim is a GoldHEN plugin that adds gyro-assisted camera aiming to PS4 games 
 
 Install the PKG (see README_PKG.md), run it, and add the plugin per game with the square button. Do not also list the plugin under `[default]` in plugins.ini.
 
+## Gyro steering wheel
+
+For racing games: hold the controller like a wheel and turn it; it drives the left stick. Gyro aiming and steering never run together, turning one on turns the other off. Both the app and the in-game menu have two tabs, Scope and Steering, switched with L1 / R1.
+
+- `SteerEnabled`, `SteerSensitivity` (1.0 = full lock at 60 degrees), `SteerDeadZone` (degrees), `SteerCurve` (0 calm, 1 linear, 2 sharp), `SteerSmoothing` (ms), `SteerAntiDeadZone` (percent), `SteerInvert`.
+- Calibrate with the controller held level, from the Steering tab, or hold the touchpad for one second in game.
+- A left stick pushed by hand overrides the wheel.
+
 ## How to use it
 
 - Hold L1+R1+L2+R2 to open the in-game menu (hold time is set in the app, 0 = instant).

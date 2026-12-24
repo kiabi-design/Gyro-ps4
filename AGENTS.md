@@ -265,3 +265,7 @@ These looked like reasonable fixes at the time and were tried, then reverted or 
 - When adding/renaming/removing a `GyroProfile` field: update `gyro.h` (struct + field comment), `gyro_profile_set_defaults()`, `load_section()`, `gyroaim.ini.example`, AND the sibling SDL tuner (hotkey, HUD line, `print_profile_as_ini()`) — see "Repo relationship" above. Also update the config table in this file.
 - Before "fixing" stillness detection, bias convergence, or dead-zone floor behavior, read "Dead ends already explored" above in full — several plausible-looking approaches in this exact area have already been tried and reverted.
 - Build BOTH the PS4 plugin and the Mac tuner after any `gyro.c`/`gyro.h`/`config.c` change, before committing.
+
+## Gyro steering wheel
+
+`source/steer.c` (math in `include/steer.h`, shared with the app) drives the left stick from the accelerometer's gravity vector. It is called from `source/main.c` instead of `gyro_process_sample()`, so the Mac tuner does not need it. `Enabled` and `SteerEnabled` are exclusive. Direction sign and feel are not yet verified on hardware. Note: OpenOrbis `OrbisPadData` names `vel`/`acell` the other way round from `ScePadData`.

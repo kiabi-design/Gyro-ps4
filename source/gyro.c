@@ -287,6 +287,13 @@ void gyro_profile_set_defaults(GyroProfile* profile) {
     profile->stick_stillness_delta_threshold = 1.0f;
     profile->stick_max_plausible_drift = 12.0f;
     profile->stick_center_max_deviation = 12.0f;
+    profile->steer_enabled = false;
+    profile->steer_sensitivity = DEF_STEER_SENS;
+    profile->steer_dead_zone = DEF_STEER_DEAD_ZONE;
+    profile->steer_curve = DEF_STEER_CURVE;
+    profile->steer_smoothing = DEF_STEER_SMOOTH;
+    profile->steer_anti_dead_zone = DEF_STEER_ANTI;
+    profile->steer_invert = DEF_STEER_INVERT;
 }
 
 static int parse_float_list(const char* str, float* out, int max_count) {
@@ -380,6 +387,13 @@ static void load_section(ini_table_s* table, const char* section, GyroProfile* p
     ini_table_get_entry_as_float(table, section, "StickStillnessDeltaThreshold", &profile->stick_stillness_delta_threshold);
     ini_table_get_entry_as_float(table, section, "StickMaxPlausibleDrift", &profile->stick_max_plausible_drift);
     ini_table_get_entry_as_float(table, section, "StickCenterMaxDeviation", &profile->stick_center_max_deviation);
+    ini_table_get_entry_as_bool(table, section, "SteerEnabled", &profile->steer_enabled);
+    ini_table_get_entry_as_float(table, section, "SteerSensitivity", &profile->steer_sensitivity);
+    ini_table_get_entry_as_float(table, section, "SteerDeadZone", &profile->steer_dead_zone);
+    ini_table_get_entry_as_int(table, section, "SteerCurve", &profile->steer_curve);
+    ini_table_get_entry_as_float(table, section, "SteerSmoothing", &profile->steer_smoothing);
+    ini_table_get_entry_as_float(table, section, "SteerAntiDeadZone", &profile->steer_anti_dead_zone);
+    ini_table_get_entry_as_bool(table, section, "SteerInvert", &profile->steer_invert);
 }
 
 bool gyro_profile_load(const char* ini_path, const char* title_id, GyroProfile* profile) {
@@ -396,6 +410,7 @@ bool gyro_profile_load(const char* ini_path, const char* title_id, GyroProfile* 
     if (title_id != NULL && title_id[0] != '\0') {
         load_section(table, title_id, profile);
     }
+    if (profile->steer_enabled) profile->enabled = false; /* never both */
 
     ini_table_destroy(table);
     return true;
@@ -444,6 +459,10 @@ void gyro_state_init(const GyroProfile* profile) {
 }
 
 void gyro_set_profile(const GyroProfile* profile) {
+    if (profile->steer_enabled != g_profile.steer_enabled) { /* mode switch: drop aim output */
+        g_float_stick_x = g_float_stick_y = 0.0f;
+        g_lightbar_state = LB_UNSET;
+    }
     g_profile = *profile;
 }
 

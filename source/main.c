@@ -19,6 +19,7 @@
 #include "gyro.h"
 #include "pad.h"
 #include "platform.h"
+#include "steer_plugin.h"
 
 void menu_init(const char* title_id);
 bool menu_step(ScePadData* pData);
@@ -56,13 +57,23 @@ static bool owns(int32_t handle, const ScePadData* d) {
     return true;
 }
 
+/* One gyro feature at a time: the wheel or the aim. */
+static void apply_gyro(int32_t handle, ScePadData* d) {
+    if (gyro_get_profile().steer_enabled) {
+        steer_process(handle, d);
+    } else {
+        steer_idle();
+        gyro_process_sample(handle, d);
+    }
+}
+
 int32_t scePadRead_hook(int32_t handle, ScePadData* pData, int32_t num) {
     int ret = scePadReadExt(handle, pData, num);
     if (ret <= 0) {
         return ret;
     }
     for (int i = 0; i < ret; i++) {
-        if (owns(handle, &pData[i]) && !menu_step(&pData[i])) gyro_process_sample(handle, &pData[i]);
+        if (owns(handle, &pData[i]) && !menu_step(&pData[i])) apply_gyro(handle, &pData[i]);
     }
     return ret;
 }
@@ -72,7 +83,7 @@ int32_t scePadReadState_hook(int32_t handle, ScePadData* pData) {
     if (ret != 0) {
         return ret;
     }
-    if (owns(handle, pData) && !menu_step(pData)) gyro_process_sample(handle, pData);
+    if (owns(handle, pData) && !menu_step(pData)) apply_gyro(handle, pData);
     return ret;
 }
 

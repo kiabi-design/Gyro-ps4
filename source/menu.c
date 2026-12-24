@@ -312,43 +312,19 @@ static void save(void) {
 }
 
 /* Returns true while the menu owns the pad; the game then sees an idle controller. */
-/* Returns the buttons newly pressed in this sample and keeps `held` debounced.
-   A press is an edge between samples, not a time without one: slow or stuttering games poll
-   far apart. Old buffered samples and re-reads of a sample we blanked are skipped by their stamp. */
-static unsigned held;
-static unsigned pad_edges(const ScePadData *d, uint64_t wall) {
-    static uint64_t last_ts, fresh_at, up_since[32], hit_at[32];
-    uint64_t t = d->timestamp;
-    if (t > last_ts || last_ts - t > 5000000) { /* newer, or the clock restarted */
-        last_ts = t;
-        fresh_at = wall;
-    } else if (wall - fresh_at < 500000) {
-        return 0;
-    } else {
-        t = wall; /* stamps do not move on this system: fall back to the process clock */
-    }
-    unsigned hit = 0;
-    for (int i = 0; i < 32; i++) {
-        unsigned bit = 1u << i;
-        if (d->buttons & bit) {
-            up_since[i] = 0;
-            if (held & bit) continue;
-            held |= bit;
-            if (!hit_at[i] || t - hit_at[i] >= 120000) { hit |= bit; hit_at[i] = t; } /* contact bounce */
-        } else if (held & bit) {
-            if (!up_since[i]) up_since[i] = t;
-            else if (t - up_since[i] >= 24000) held &= ~bit; /* released for real */
-        }
-    }
-    return hit;
-}
-
 bool menu_step(ScePadData *d) {
     if (!enabled || !d->connected) return false;
     uint64_t now = sceKernelGetProcessTime();
-    unsigned hit = pad_edges(d, now), b = held;
+    /* A button counts as newly pressed only after 60 ms unseen: games that mix
+       buffered and live pad reads would otherwise toggle a switch twice. */
+    static uint64_t down_at[32];
+    unsigned b = d->buttons, hit = 0;
+    for (int i = 0; i < 32; i++) if (b & (1u << i)) {
+        if (now - down_at[i] > 60000) hit |= 1u << i;
+        down_at[i] = now;
+    }
     if (!is_open) {
-        if (wait_release) { if (b | d->buttons) goto swallow; wait_release = 0; return false; }
+        if (wait_release) { if (b) goto swallow; wait_release = 0; return false; }
         if ((b & combo) != combo) { since = 0; return false; }
         if (!since) since = now;
         if (now - since < hold_us) return false;

@@ -13,7 +13,9 @@ def fonts(path,prefix,sizes):
         up,down=main.getmetrics(); base=(h-up-down)//2+up
         for c in cps:
             f=sym if c in SYMBOLS else main
-            w=max(1,round(f.getlength(chr(c)))); im=Image.new('L',(w,h)); ImageDraw.Draw(im).text((0,base),chr(c),255,f,anchor='ls')
+            # CI runs Ubuntu 20.04 with Pillow 7: no getlength() or anchor= there
+            adv=f.getlength(chr(c)) if hasattr(f,"getlength") else f.getsize(chr(c)*2)[0]-f.getsize(chr(c))[0]
+            w=max(1,round(adv)); im=Image.new('L',(w,h)); ImageDraw.Draw(im).text((0,base-f.getmetrics()[0]),chr(c),255,f)
             out.append(f'static const unsigned char g{prefix}{n}_{c}[]={{{",".join(map(str,im.tobytes()))}}};')
             tab.append(f'{{{c},{w},g{prefix}{n}_{c}}}')
         out.append(f'#define {prefix.upper()}H{n} {h}\nstatic const Glyph {prefix}font{n}[]={{{",".join(tab)}}};')

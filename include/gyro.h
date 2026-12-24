@@ -295,6 +295,15 @@ float saturation_strength;  // Soft-saturation applied to the output
                              // center may drift from the nominal 128,
                              // per axis, in either direction -- same
                              // safety role as bias_max_total_deviation.
+
+    // Gyro steering wheel (source/steer.c). Mutually exclusive with `enabled`.
+    bool steer_enabled;
+    float steer_sensitivity;     // 1.0 = full lock at STEER_LOCK_DEG
+    float steer_dead_zone;       // degrees around the centre
+    int steer_curve;             // 0 calm, 1 linear, 2 sharp
+    float steer_smoothing;       // low-pass time constant, ms
+    float steer_anti_dead_zone;  // percent of stick travel
+    bool steer_invert;
 } GyroProfile;
 
 // Loads [default] then overlays [<titleid>] (if present) from the given INI

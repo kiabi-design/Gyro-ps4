@@ -14,7 +14,9 @@
 #include "config.h"
 #include "font.h"
 #include <math.h>
+#include "gfx.h"
 #include "settings.h"
+#include "theme.h"
 #include "steer.h"
 #include "update.h"
 
@@ -33,33 +35,15 @@ int jbc_set_cred(void *cred);
 
 static uint32_t *fb[2], *px; /* px: cached back buffer, video memory is very slow to read */
 static int video, lang = 1; /* 0 en, 1 ru */
+static int m_theme;
+#define TH (&themes[m_theme])
 #define T(en, ru) (lang ? (ru) : (en))
 
-static void rect(int x, int y, int w, int h, uint32_t c) {
-    for (int j = y < 0 ? 0 : y; j < y + h && j < HT; j++)
-        for (int i = x < 0 ? 0 : x; i < x + w && i < W; i++) px[j * W + i] = c;
-}
+GFX_TEXT(gtext, Glyph)
+static Canvas canvas(void) { return (Canvas){ px, W, HT }; }
 static int text(int x, int y, const char *s, int big, uint32_t col, int maxx) {
-    const Glyph *f = big ? font1 : font0;
-    int h = big ? H1 : H0;
-    while (*s) {
-        unsigned c = (unsigned char)*s++;
-        if (c >= 0xC0) { int n = c >= 0xE0 ? (c >= 0xF0 ? 3 : 2) : 1; c &= 0x3F >> n;
-            while (n-- && *s) c = (c << 6) | (*s++ & 0x3F); }
-        const Glyph *g = &f['?' - 32];
-        for (int i = 0; i < NGLYPH; i++) if (f[i].cp == (int)c) { g = &f[i]; break; }
-        if (x + g->w > maxx || x + g->w > W) break;
-        uint32_t ink = c == 0x25B3 ? 0xFF40E0A0 : c == 0x25A1 ? 0xFFFF80D0 : c == 0x25CB ? 0xFFFF5060 : c == 0x2715 ? 0xFF70B0FF : col;
-        for (int j = 0; j < h; j++) for (int i = 0; i < g->w; i++) {
-            unsigned a = g->a[j * g->w + i];
-            if (!a) continue;
-            uint32_t *d = &px[(y + j) * W + x + i], b = *d, r = 0xFF000000;
-            for (int k = 0; k < 24; k += 8) r |= ((((ink >> k) & 255) * a + ((b >> k) & 255) * (255 - a)) / 255) << k;
-            *d = r;
-        }
-        x += g->w;
-    }
-    return x;
+    Canvas c = canvas();
+    return gtext(&c, big ? font1 : font0, NGLYPH, big ? H1 : H0, x, y, s, col, maxx);
 }
 
 /* ---- games ---- */
@@ -289,30 +273,54 @@ static void cal_step(const OrbisPadData *p, uint64_t ms) {
     if (!fclose(f)) cal_state = 2;
 }
 
-static void box(int x, int y, int w, int h, int r, uint32_t c) { /* rounded rectangle */
-    for (int j = 0; j < h; j++) {
-        int d = j < r ? r - j : j >= h - r ? j - (h - r - 1) : 0, s = 0;
-        while ((s + 1) * (s + 1) <= r * r - d * d) s++;
-        int in = d ? r - s : 0;
-        rect(x + in, y + j, w - 2 * in, 1, c);
+static void box(int x, int y, int w, int h, int r, uint32_t fill) {
+    Canvas c = canvas();
+    gfx_box(&c, x, y, w, h, r, fill, fill, 0, 0);
+}
+static void grad(int x, int y, int w, int h, int r, uint32_t top, uint32_t bottom, uint32_t edge, float bw) {
+    Canvas c = canvas();
+    gfx_box(&c, x, y, w, h, r, top, bottom, edge, bw);
+}
+static void panel(int x, int y, int w, int h, int r) { /* raised card */
+    grad(x - 2, y + 3, w + 4, h + 4, r + 2, 0x50000000, 0x70000000, 0, 0);
+    grad(x, y, w, h, r, gfx_mix(TH->panel, 0xFFFFFFFF, 6), TH->panel, TH->edge, 1.5f);
+}
+static void highlight(int x, int y, int w, int h, int r) { /* the selected item */
+    grad(x - 3, y - 3, w + 6, h + 6, r + 3, ALPHA(TH->accent, 55), ALPHA(TH->accent, 55), 0, 0);
+    grad(x, y, w, h, r, gfx_mix(TH->sel, TH->accent, 60), TH->sel, TH->accent_edge, 2.0f);
+}
+static void crosshair(int cx, int cy, int r, uint32_t c) {
+    Canvas cv = canvas();
+    gfx_box(&cv, cx - r, cy - r, 2 * r, 2 * r, r, 0, 0, c, 4.0f);
+    box(cx - r - 8, cy - 2, 17, 4, 2, c); box(cx + r - 9, cy - 2, 17, 4, 2, c);
+    box(cx - 2, cy - r - 8, 4, 17, 2, c); box(cx - 2, cy + r - 9, 4, 17, 2, c);
+    box(cx - 6, cy - 6, 12, 12, 6, c);
+}
+static void background(void) {
+    for (int y = 0; y < HT; y++) {
+        uint32_t c = gfx_mix(TH->bg1, TH->bg2, y * 255 / (HT - 1));
+        for (int x = 0; x < W; x++) px[y * W + x] = c;
+    }
+    for (int x = 560; x < W; x++) { /* light streak with a soft glow */
+        float t = (x - 560) / (float)(W - 560), fy = 126.0f - 118.0f * t * t;
+        unsigned fade = x < 960 ? (unsigned)((x - 560) * 255 / 400) : 255;
+        for (int y = (int)fy - 16; y <= (int)fy + 16; y++) {
+            if (y < 0 || y >= HT) continue;
+            float d = fabsf(y + 0.5f - fy);
+            float line = d < 1.0f ? 1.0f : d < 2.0f ? 2.0f - d : 0.0f, glow = d < 16 ? (1 - d / 16) * (1 - d / 16) * 0.45f : 0;
+            gfx_blend(&px[y * W + x], TH->accent_edge, (unsigned)(line * fade));
+            gfx_blend(&px[y * W + x], TH->accent, (unsigned)(glow * fade));
+        }
     }
 }
-static void panel(int x, int y, int w, int h, int r, uint32_t edge, uint32_t fill) {
-    box(x, y, w, h, r, edge);
-    box(x + 2, y + 2, w - 4, h - 4, r - 2, fill);
-}
-static void crosshair(int cx, int cy, int r, uint32_t c, uint32_t bg) {
-    box(cx - r, cy - r, 2 * r, 2 * r, r, c);
-    box(cx - r + 4, cy - r + 4, 2 * r - 8, 2 * r - 8, r - 4, bg);
-    rect(cx - r - 7, cy - 2, 16, 4, c); rect(cx + r - 9, cy - 2, 16, 4, c);
-    rect(cx - 2, cy - r - 7, 4, 16, c); rect(cx - 2, cy + r - 9, 4, 16, c);
-    box(cx - 5, cy - 5, 10, 10, 5, c);
-}
 static int hint(int x, const char *icon, const char *label) {
-    box(x, 1005, 44, 44, 22, 0xFF142448);
-    text(x + 11, 1011, icon, 0, 0xFF60D0FF, W);
-    return text(x + 54, 1011, label, 0, 0xFFD0DCF0, W) + 34;
+    uint32_t ink = !strcmp(icon, "△") ? 0xFF4FE3A6 : !strcmp(icon, "□") ? 0xFFF08AD8 : !strcmp(icon, "○") ? 0xFFFF6A72
+                 : !strcmp(icon, "✕") ? 0xFF7FB4FF : TH->value;
+    grad(x, 1005, 44, 44, 22, TH->cap, TH->cap, ALPHA(ink, 150), 1.5f);
+    text(x + 11, 1011, icon, 0, ink, W);
+    return text(x + 54, 1011, label, 0, 0xFFE2E8F0, W) + 34;
 }
+static void bottom_bar(void) { panel(40, 992, 1840, 70, 24); }
 
 /* ---- app settings: language and the in-game menu ---- */
 static int settings, srow, m_on = 1, m_hold = DEF_HOLD_MS;
@@ -327,12 +335,14 @@ static int menu_get(const char *key, int def) {
 }
 static void menu_load(void) {
     m_on = menu_get("Enabled", 1) != 0;
+    m_theme = menu_get("Theme", 0) == 1;
     m_hold = menu_get("HoldMs", DEF_HOLD_MS); if (m_hold < 0 || m_hold > MAX_HOLD_MS) m_hold = DEF_HOLD_MS;
 }
 static bool menu_save(void) {
     char s[16];
     snprintf(s, sizeof s, "%d", m_on); ini_table_create_entry(ini, "menu", "Enabled", s);
     snprintf(s, sizeof s, "%d", m_hold); ini_table_create_entry(ini, "menu", "HoldMs", s);
+    snprintf(s, sizeof s, "%d", m_theme); ini_table_create_entry(ini, "menu", "Theme", s);
     return ini_table_write_to_file(ini, CFG);
 }
 static void up_text(char *b, int cap) {
@@ -348,7 +358,8 @@ static void up_text(char *b, int cap) {
 }
 static void draw_popup(void) {
     char b[96];
-    panel(460, 340, 1000, 340, 24, 0xFF38C0FF, 0xFF0A1838);
+    box(0, 0, W, HT, 0, 0xA0000000);
+    grad(460, 340, 1000, 340, 24, TH->panel, TH->panel, TH->accent_edge, 2.0f);
     snprintf(b, sizeof b, "%s %s", T("Update available:", "Доступно обновление:"), up_version);
     if (up_state == UP_DOWNLOADING || up_state == UP_FAILED) up_text(b, sizeof b);
     if (up_state == UP_INSTALLING) snprintf(b, sizeof b, "%s", T("Installing, the app will close", "Установка, приложение закроется"));
@@ -361,123 +372,131 @@ static void draw_settings(void) {
     char hold[24];
     if (m_hold) snprintf(hold, sizeof hold, "%.1f %s", m_hold / 1000.0, T("s", "с"));
     else snprintf(hold, sizeof hold, "%s", T("Instant", "Сразу"));
-    const char *names[] = { T("Language", "Язык"), T("In-game menu", "Меню в игре"), T("Hold time", "Время удержания"), T("Update", "Обновление") };
+    const char *names[] = { T("Language", "Язык"), T("Design", "Дизайн"), T("In-game menu", "Меню в игре"), T("Hold time", "Время удержания"), T("Update", "Обновление") };
     char up[64], ver[48];
     up_text(up, sizeof up);
     snprintf(ver, sizeof ver, "%s %s", T("Version", "Версия"), APP_VERSION);
-    const char *vals[] = { T("English", "Русский"), m_on ? T("On", "Вкл") : T("Off", "Выкл"), hold, up };
-    panel(360, 180, 1200, 560, 24, 0xFF1A3A78, 0xFF07112A);
-    text(400, 205, T("Settings", "Настройки"), 1, 0xFFFFFFFF, W);
-    for (int i = 0; i < 4; i++) {
-        int y = 300 + i * 90;
-        panel(390, y, 1140, 72, 16, i == srow ? 0xFF38C0FF : 0xFF17305E, i == srow ? 0xFF0E4AB0 : 0xFF0C1B3C);
-        text(420, y + 20, names[i], 0, 0xFFFFFFFF, 1100);
-        text(1130, y + 20, vals[i], 0, 0xFF60D0FF, 1510);
+    const char *vals[] = { T("English", "Русский"), m_theme ? "Crimson / Ruby" : "Cyber Teal", m_on ? T("On", "Вкл") : T("Off", "Выкл"), hold, up };
+    panel(360, 170, 1200, 580, 24);
+    text(400, 195, T("Settings", "Настройки"), 1, 0xFFFFFFFF, W);
+    for (int i = 0; i < 5; i++) {
+        int y = 276 + i * 78;
+        if (i == srow) highlight(390, y, 1140, 66, 16);
+        else grad(390, y, 1140, 66, 16, TH->cap, TH->cap, TH->edge, 1.0f);
+        text(420, y + 17, names[i], 0, 0xFFFFFFFF, 1100);
+        text(1130, y + 17, vals[i], 0, i == srow ? 0xFFFFFFFF : TH->value, 1510);
     }
-    text(1300, 205, ver, 0, 0xFF8FA0C0, 1540);
-    text(400, 690, T("Menu changes apply at the next game start", "Настройки меню действуют после перезапуска игры"), 0, 0xFF8FA0C0, W);
-    panel(40, 992, 1840, 70, 24, 0xFF1A3A78, 0xFF07112A);
+    text(1300, 210, ver, 0, TH->muted, 1540);
+    text(400, 690, T("In-game menu changes apply at the next game start", "Меню в игре обновится при следующем запуске игры"), 0, TH->muted, W);
+    bottom_bar();
     int x = hint(60, "↕", T("Select", "Выбор"));
     x = hint(x, "↔", T("Change", "Изменить"));
     hint(x, "○", T("Save and back", "Сохранить и назад"));
 }
 
 static void key_cap(int x, int y, const char *label) {
-    panel(x, y, 54, 32, 8, 0xFF4A64A0, 0xFF0C1B3C);
-    text(x + 10, y + 1, label, 0, 0xFFB0C4E8, x + 54);
+    grad(x, y, 54, 32, 9, TH->cap, TH->cap, TH->edge, 1.0f);
+    text(x + 13, y + 1, label, 0, TH->muted, x + 54);
 }
+static int text_width(const char *s) {
+    Canvas none = { 0, 1 << 20, 0 };
+    return gtext(&none, font0, NGLYPH, 0, 0, 0, s, 0, 1 << 20);
+}
+static void centered(int cx, int y, const char *s, uint32_t col) { text(cx - text_width(s) / 2, y, s, 0, col, W); }
 static void draw_game(int sel, int row, bool edit) {
     char b[96];
+    const uint32_t white = 0xFFFFFFFF;
     const Game *g = &games[sel];
-    panel(710, 150, 1170, 100, 24, 0xFF1C5ACB, 0xFF0A1838);
-    text(740, 152, g->name, 1, 0xFFFFFFFF, 1860);
-    text(742, 212, g->id, 0, 0xFF8FA0C0, W);
+    panel(710, 150, 1170, 100, 24);
+    text(740, 151, g->name, 1, white, 1860);
+    text(742, 212, g->id, 0, TH->muted, W);
     const char *status = g->on == 1 ? T("Gyro aiming on", "Прицел включён") : g->on == 2 ? T("Steering on", "Руль включён")
                        : has_plugin(g->id) ? T("Plugin added", "Плагин добавлен") : T("Plugin not added", "Плагин не добавлен");
-    text(1520, 212, status, 0, g->on ? 0xFF30E8B0 : 0xFF8FA0C0, 1870);
+    text(1520, 212, status, 0, g->on ? TH->status : TH->muted, 1870);
 
-    panel(710, 256, 1170, 724, 24, 0xFF1A3A78, 0xFF07112A);
-    key_cap(1036, 270, "L1");
-    panel(1108, 262, 430, 50, 18, 0xFF1C5ACB, 0xFF0A1838);
-    box(tab ? 1300 : 1122, 268, tab ? 224 : 168, 38, 10, 0xFF123872);
-    text(1164, 271, T("Scope", "Прицел"), 0, tab ? 0xFF8FA0C0 : 0xFFFFFFFF, 1290);
-    text(1293, 271, "|", 0, 0xFF4A64A0, W);
-    text(1312, 271, T("Steering BETA", "Руль БЕТА"), 0, tab ? 0xFFFFFFFF : 0xFF8FA0C0, 1530);
-    key_cap(1556, 270, "R1");
+    panel(710, 260, 1170, 720, 24);
+    key_cap(1028, 272, "L1");
+    grad(1100, 266, 440, 46, 16, TH->cap, TH->cap, TH->edge, 1.0f);
+    if (tab) highlight(1298, 270, 238, 38, 13); else highlight(1104, 270, 190, 38, 13);
+    centered(1199, 273, T("Scope", "Прицел"), tab ? TH->muted : white);
+    centered(1417, 273, T("Steering BETA", "Руль БЕТА"), tab ? white : TH->muted);
+    key_cap(1558, 272, "R1");
 
     for (int k = 0; k < COUNT; k++) {
-        int i = FIRST + k, y = 318 + k * 46;
+        int i = FIRST + k, y = 320 + k * 46;
         const Opt *o = &opts[i];
         bool cur = edit && k == row;
-        panel(722, y, 1146, 44, 12, cur ? 0xFF38C0FF : 0xFF17305E, cur ? 0xFF0E4AB0 : 0xFF0C1B3C);
-        text(744, y + 5, o->icon, 0, 0xFF30B8FF, W);
-        text(796, y + 5, T(o->en, o->ru), 0, 0xFFFFFFFF, 1340);
+        if (cur) highlight(722, y, 1146, 43, 12);
+        else if (k) box(744, y - 2, 1102, 1, 0, ALPHA(TH->edge, 110));
+        text(744, y + 6, o->icon, 0, cur ? white : TH->accent_edge, W);
+        text(796, y + 6, T(o->en, o->ru), 0, white, 1340);
         if (o->type == 5 || o->type == 7) {
             const char *cals[] = { T("Press ✕", "Нажмите ✕"), T("Hold still...", "Замрите..."), T("Done", "Готово"), T("Moved, retry", "Двигали, ещё раз"), T("Write failed", "Ошибка записи"), T("No motion data", "Нет данных датчика"), T("Hold level", "Держите ровнее") };
             int st = cal_wheel == (o->type == 7) ? cal_state : 0;
-            text(1500, y + 5, cals[st], 0, 0xFF60D0FF, 1860);
+            grad(1560, y + 5, 282, 34, 10, TH->cap, TH->cap, TH->edge, 1.0f);
+            centered(1701, y + 6, cals[st], white);
         } else if (o->type == 1 || o->type == 4) {
-            box(1766, y + 5, 76, 34, 17, val[i] ? 0xFF1078FF : 0xFF2C3858);
-            box(val[i] ? 1811 : 1770, y + 9, 26, 26, 13, 0xFFFFFFFF);
+            uint32_t on = val[i] ? TH->accent : gfx_mix(TH->cap, white, 25);
+            grad(1766, y + 6, 76, 32, 16, on, on, val[i] ? TH->accent_edge : TH->edge, 1.0f);
+            box(val[i] ? 1813 : 1769, y + 9, 26, 26, 13, white);
         } else if (o->type == 0) {
             float t = (val[i] - o->min) / (o->max - o->min);
             int fill = (int)(380 * (t < 0 ? 0 : t > 1 ? 1 : t));
-            box(1360, y + 18, 380, 8, 4, 0xFF1D2C52);
-            if (fill > 8) box(1360, y + 18, fill, 8, 4, 0xFF18A8FF);
-            box(1350 + fill, y + 12, 20, 20, 10, 0xFFE8F4FF);
+            box(1360, y + 19, 380, 6, 3, gfx_mix(TH->cap, white, 20));
+            if (fill > 6) box(1360, y + 19, fill, 6, 3, TH->accent);
+            box(1347 + fill, y + 9, 26, 26, 13, ALPHA(TH->accent, 90));
+            box(1351 + fill, y + 13, 18, 18, 9, white);
             snprintf(b, sizeof b, o->step >= 1 ? "%.0f" : o->step < 0.05f ? "%.3f" : "%.2f", val[i]);
-            text(1766, y + 5, b, 0, 0xFF60D0FF, W);
+            text(1766, y + 6, b, 0, cur ? white : TH->value, W);
         } else {
             const char *m[] = { T("Always", "Всегда"), "L2", "R2", T("L2 or R2", "L2 или R2") };
             const char *c[] = { T("Calm", "Плавная"), T("Standard", "Стандарт"), T("Sharp", "Резкая") };
             const char *sc[] = { T("Calm", "Плавная"), T("Linear", "Линейная"), T("Sharp", "Резкая") };
-            panel(1600, y + 3, 242, 38, 10, 0xFF23427C, 0xFF081230);
-            text(1622, y + 6, o->type == 2 ? m[(int)val[i]] : o->type == 6 ? sc[(int)val[i]] : val[i] < 0 ? T("Custom", "Своя") : c[(int)val[i]], 0, 0xFF60D0FF, 1840);
+            grad(1560, y + 5, 282, 34, 10, TH->cap, TH->cap, TH->edge, 1.0f);
+            centered(1701, y + 6, o->type == 2 ? m[(int)val[i]] : o->type == 6 ? sc[(int)val[i]] : val[i] < 0 ? T("Custom", "Своя") : c[(int)val[i]], white);
         }
     }
     if (tab) {
         text(744, 710, T("Hold the gamepad like a steering wheel and turn it: it drives the left stick.",
-                         "Держите геймпад как руль и поворачивайте: он управляет левым стиком."), 0, 0xFF8FA0C0, 1860);
+                         "Держите геймпад как руль и поворачивайте: он управляет левым стиком."), 0, TH->muted, 1860);
         text(744, 750, T("Turning steering on turns gyro aiming off, and the other way round.",
-                         "Включение руля выключает прицел, и наоборот."), 0, 0xFF8FA0C0, 1860);
+                         "Включение руля выключает прицел, и наоборот."), 0, TH->muted, 1860);
         text(744, 790, T("In game, hold the touchpad for 1 s to set a new centre.",
-                         "В игре удерживайте тачпад 1 с, чтобы задать новый центр."), 0, 0xFF8FA0C0, 1860);
+                         "В игре удерживайте тачпад 1 с, чтобы задать новый центр."), 0, TH->muted, 1860);
         text(744, 930, T("Beta test: the steering wheel may have problems for now.",
-                         "Бета-тест: пока в работе руля могут возникать проблемы."), 0, 0xFFFFB040, 1860);
+                         "Бета-тест: пока в работе руля могут возникать проблемы."), 0, WARN_COLOR, 1860);
     }
 }
 
 static void draw(int sel, int row, bool edit, const char *msg) {
-    for (int y = 0; y < HT; y++) rect(0, y, W, 1, 0xFF000000 | (4 + y / 200) << 16 | (9 + y / 90) << 8 | (22 + y / 30));
-    for (int x = 900; x < W; x++) { /* light streak */
-        int y = 130 - (x - 900) * (x - 900) / 9000;
-        rect(x, y - 3, 1, 9, 0xFF0A2A66); rect(x, y, 1, 3, 0xFF1A7CFF);
-    }
-    panel(40, 22, 104, 104, 22, 0xFF1C5ACB, 0xFF0A1C44);
-    crosshair(92, 74, 28, 0xFF30B8FF, 0xFF0A1C44);
-    int x = text(172, 26, "GYRO ", 1, 0xFFFFFFFF, W);
-    text(x, 26, "AIM", 1, 0xFF2AA8FF, W);
-    text(174, 90, "PS4 Homebrew", 0, 0xFF8FA0C0, W);
-    text(1520, 40, msg, 0, 0xFF40E080, W);
+    const uint32_t white = 0xFFFFFFFF;
+    background();
+    grad(40, 22, 104, 104, 24, TH->panel, TH->bg1, TH->accent, 2.0f);
+    crosshair(92, 74, 28, TH->accent_edge);
+    int x = text(172, 26, "GYRO ", 1, white, W);
+    text(x, 26, "AIM", 1, TH->accent_edge, W);
+    text(174, 90, "PS4 Homebrew", 0, TH->muted, W);
+    text(1520, 40, msg, 0, TH->status, W);
 
     if (settings) { draw_settings(); return; }
-    panel(40, 150, 650, 830, 24, 0xFF1A3A78, 0xFF07112A);
-    box(68, 178, 44, 28, 12, 0xFF30B8FF); /* gamepad */
-    box(75, 186, 10, 10, 5, 0xFF07112A); box(96, 186, 10, 10, 5, 0xFF07112A);
-    text(128, 176, T("Games", "Игры"), 0, 0xFFFFFFFF, W);
+    panel(40, 150, 650, 830, 24);
+    box(68, 178, 46, 28, 14, TH->accent); /* gamepad */
+    box(76, 187, 10, 10, 5, TH->panel); box(96, 187, 10, 10, 5, TH->panel);
+    text(128, 176, T("Games", "Игры"), 0, white, W);
     int top = sel / PAGE * PAGE;
     for (int i = top; i < ngames && i < top + PAGE; i++) {
         int y = 228 + (i - top) * 52;
         if (i == sel) {
-            panel(54, y, 622, 50, 14, 0xFF38C0FF, edit ? 0xFF123872 : 0xFF0A62E8);
-            text(644, y + 9, "→", 0, 0xFFFFFFFF, W);
+            if (edit) grad(56, y, 618, 48, 14, TH->sel, TH->sel, TH->edge, 1.0f);
+            else highlight(56, y, 618, 48, 14);
+            text(640, y + 8, "→", 0, white, W);
         }
-        if (games[i].on) box(68, y + 18, 14, 14, 4, 0xFF30E8B0);
-        text(98, y + 9, games[i].name, 0, 0xFFFFFFFF, 636);
+        if (games[i].on) box(70, y + 18, 13, 13, 6, TH->status);
+        text(98, y + 8, games[i].name, 0, white, 632);
     }
     if (!ngames) text(68, 240, T("No games found", "Игры не найдены"), 0, 0xFFFF8080, 680);
     else draw_game(sel, row, edit);
-    panel(40, 992, 1840, 70, 24, 0xFF1A3A78, 0xFF07112A);
+    bottom_bar();
     int hx = hint(60, "✕", edit ? T("Change", "Изменить") : T("Open", "Открыть"));
     hx = hint(hx, "□", T("Plugin", "Плагин"));
     if (edit) { hx = hint(hx, "△", T("Reset", "Сбросить")); hint(hx, "○", T("Save and back", "Сохранить и назад")); }
@@ -486,7 +505,7 @@ static void draw(int sel, int row, bool edit, const char *msg) {
         hx = hint(hx, "↔", T("Page", "Страница"));
         hint(hx, "△", T("Settings", "Настройки"));
     }
-    text(1690, 1011, T("OPTIONS: RU", "OPTIONS: EN"), 0, 0xFF8FA0C0, W);
+    text(1690, 1011, T("OPTIONS: RU", "OPTIONS: EN"), 0, TH->muted, W);
 }
 
 static void video_init(void) {
@@ -582,13 +601,14 @@ int main(void) {
             hit = 0; dx = dy = 0;
         }
         if (settings) {
-            srow = (srow + dy + 4) % 4;
+            srow = (srow + dy + 5) % 5;
             if (hit & ORBIS_PAD_BUTTON_CROSS) dx = 1;
-            if (srow == 3) {
+            if (srow == 4) {
                 if (hit & ORBIS_PAD_BUTTON_CROSS) { if (up_state == UP_AVAILABLE) { popup = true; up_install(user); } else up_check(); }
             } else if (dx) {
                 if (srow == 0) { set_lang(lang ^ 1); scan(); msg = ""; }
-                else if (srow == 1) m_on = !m_on;
+                else if (srow == 1) m_theme ^= 1;
+                else if (srow == 2) m_on = !m_on;
                 else { m_hold += dx * 500; m_hold = m_hold < 0 ? 0 : m_hold > MAX_HOLD_MS ? MAX_HOLD_MS : m_hold; }
             }
             if (hit & ORBIS_PAD_BUTTON_CIRCLE) { msg = menu_save() ? T("Saved", "Сохранено") : T("Save failed", "Ошибка записи"); settings = 0; }

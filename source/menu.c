@@ -1,8 +1,12 @@
 /* In-game mini menu in the top right corner, applied live. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
-#include "../app/font.h"
+#include "../app/menu_font.h"
+#include "gfx.h"
+#include "menu.h"
+#include "theme.h"
 #include "config.h"
 #include "gyro.h"
 #include "pad.h"
@@ -12,12 +16,13 @@
 #define CFG "/data/GoldHEN/gyroaim.ini"
 #define AIM_ITEMS 14
 #define ITEMS 22 /* aim rows, then steering rows */
-#define PW 512
+#define PW 512 /* layout units; drawn at (4 + level) / 6 of this */
 #define PH 688
 
 uint64_t sceKernelGetProcessTime(void);
 
 static char title[16];
+static int theme;
 static int ru = 1, is_open, sel, wait_release; /* sel: index into items[] */
 static int tab; /* 0 aim, 1 steering */
 #define FIRST(t) ((t) ? AIM_ITEMS : 0)
@@ -38,6 +43,8 @@ void menu_init(const char *title_id) {
     if (ini_table_read_from_file(t, CFG)) {
         const char *s = ini_table_get_entry(t, "menu", "Enabled");
         if (s) enabled = s[0] != '0';
+        s = ini_table_get_entry(t, "menu", "Theme");
+        if (s) theme = s[0] == '1';
         s = ini_table_get_entry(t, "menu", "HoldMs");
         int ms = 0;
         if (s && sscanf(s, "%d", &ms) == 1 && ms >= 0 && ms <= MAX_HOLD_MS) hold_us = (uint64_t)ms * 1000;
@@ -137,74 +144,146 @@ static void value(const GyroProfile *p, int i, char *out, int cap) {
 }
 
 /* ---- drawing: palette entry = 16 + background*32 + foreground*8 + coverage ---- */
-static uint8_t *pix;
-static void box(int x, int y, int w, int h, int r, int bg) {
-    for (int j = 0; j < h; j++) {
-        int d = j < r ? r - j : j >= h - r ? j - (h - r - 1) : 0, s = 0;
-        while ((s + 1) * (s + 1) <= r * r - d * d) s++;
-        int in = d ? r - s : 0;
-        memset(pix + (y + j) * PW + x + in, 16 + bg * 32, w - 2 * in);
-    }
+GFX_TEXT(gtext, Glyph)
+
+static Canvas cv;
+static int level; /* 0..2 */
+#define S(v) ((v) * (4 + level) / 6)
+
+static void box(int x, int y, int w, int h, int r, uint32_t top, uint32_t bottom, uint32_t edge, float bw) {
+    gfx_box(&cv, S(x), S(y), S(x + w) - S(x), S(y + h) - S(y), S(r), top, bottom, edge, bw);
 }
-static void text(int x, int y, const char *str, int bg, int fg) {
-    while (*str) {
-        unsigned c = (unsigned char)*str++;
-        if (c >= 0xC0) { int n = c >= 0xE0 ? (c >= 0xF0 ? 3 : 2) : 1; c &= 0x3F >> n;
-            while (n-- && *str) c = (c << 6) | (*str++ & 0x3F); }
-        const Glyph *g = &font0['?' - 32];
-        for (int i = 0; i < NGLYPH; i++) if (font0[i].cp == (int)c) { g = &font0[i]; break; }
-        if (x + g->w > PW - 8) break;
-        for (int j = 0; j < H0; j++) for (int i = 0; i < g->w; i++) {
-            int lv = g->a[j * g->w + i] * 7 / 255;
-            if (lv) pix[(y + j) * PW + x + i] = 16 + bg * 32 + fg * 8 + lv;
+static int width(const char *s) { /* in layout units */
+    Canvas none = { 0, 1 << 20, 0 };
+    static const Glyph *const f[3] = { mfont0, mfont1, mfont2 };
+    return gtext(&none, f[level], NGLYPH, 0, 0, 0, s, 0, 1 << 20) * 6 / (4 + level);
+}
+static void text(int x, int y, const char *s, uint32_t col) {
+    static const Glyph *const f[3] = { mfont0, mfont1, mfont2 };
+    static const int h[3] = { MH0, MH1, MH2 };
+    gtext(&cv, f[level], NGLYPH, h[level], S(x), S(y), s, col, S(PW - 8));
+}
+
+static void draw_panel(void) {
+    const Theme *t = &themes[theme];
+    const uint32_t white = 0xFFFFFFFF;
+    GyroProfile p = gyro_get_profile();
+    box(0, 0, PW, PH, 24, ALPHA(t->bg1, 232), ALPHA(t->bg2, 232), ALPHA(t->accent, 255), 2.0f);
+    text(20, 14, "GYRO AIM", t->value);
+    text(PW - 20 - width(title), 14, title, t->muted);
+
+    box(10, 50, PW - 20, 40, 14, ALPHA(t->cap, 190), ALPHA(t->cap, 190), t->edge, 1.0f);
+    const char *a = ru ? "Прицел" : "Scope", *b = ru ? "Руль БЕТА" : "Steering BETA"; /* L1 / R1 */
+    box(tab ? 250 : 70, 52, tab ? 200 : 180, 36, 12, ALPHA(t->sel, 255), ALPHA(t->sel, 235), t->accent_edge, 2.0f);
+    text(24, 55, "L1", t->muted);
+    text(160 - width(a) / 2, 55, a, tab ? t->muted : white);
+    text(350 - width(b) / 2, 55, b, tab ? white : t->muted);
+    text(PW - 24 - width("R1"), 55, "R1", t->muted);
+
+    for (int k = 0; k < COUNT(tab); k++) {
+        int i = FIRST(tab) + k, y = 96 + k * 36, on = i == sel;
+        if (on) box(10, y, PW - 20, 34, 13, ALPHA(t->sel, 250), ALPHA(t->sel, 205), t->accent_edge, 2.0f);
+        else box(10, y, PW - 20, 34, 13, ALPHA(t->panel, 190), ALPHA(t->panel, 190), ALPHA(t->edge, 120), 1.0f);
+        text(22, y + 2, ru ? items[i].ru : items[i].en, white);
+        char v[32];
+        value(&p, i, v, sizeof v);
+        text(340, y + 2, v, on ? white : t->value);
+    }
+    if (tab) {
+        text(22, 390, ru ? "Держите геймпад как руль" : "Hold the pad like a wheel", t->muted);
+        text(22, 421, ru ? "и поворачивайте." : "and turn it.", t->muted);
+        text(22, 462, ru ? "Включение руля выключает" : "Turning steering on", t->muted);
+        text(22, 493, ru ? "прицел, и наоборот." : "turns aiming off.", t->muted);
+        text(22, 540, ru ? "Бета-тест: пока возможны" : "Beta test: problems", WARN_COLOR);
+        text(22, 571, ru ? "проблемы в работе." : "may occur for now.", WARN_COLOR);
+    }
+    box(20, 606, PW - 40, 2, 1, ALPHA(t->edge, 200), ALPHA(t->edge, 200), 0, 0);
+    text(22, 614, ru ? "↑↓ выбор   ←→ изменить" : "↑↓ select   ←→ change", t->muted);
+    text(22, 647, ru ? "△ сброс   ○ сохранить и закрыть" : "△ reset   ○ save and close", t->muted);
+}
+
+/* ---- the canvas is turned into the shader's 256-colour palette bitmap ---- */
+#define HSIZE 8192
+static struct { uint32_t c, n; uint8_t idx, used; } hist[HSIZE];
+static uint16_t order[HSIZE];
+
+static unsigned slot(uint32_t c) { /* one bucket per 5-5-5-5 bit colour; fills hist on first sight */
+    uint32_t key = c & 0xF8F8F8F8u;
+    unsigned h = (key * 2654435761u) >> 19;
+    for (unsigned k = 0; k < HSIZE; k++, h = (h + 1) & (HSIZE - 1)) {
+        if (!hist[h].used) { hist[h].used = 1; hist[h].c = c; hist[h].n = 0; return h; }
+        if ((hist[h].c & 0xF8F8F8F8u) == key) return h;
+    }
+    return h;
+}
+static int distance(uint32_t a, uint32_t b) {
+    int d = 0;
+    for (int k = 0; k < 32; k += 8) { int e = (int)((a >> k) & 255) - (int)((b >> k) & 255); d += e * e; }
+    return d;
+}
+static int by_count(const void *a, const void *b) {
+    uint32_t x = hist[*(const uint16_t *)a].n, y = hist[*(const uint16_t *)b].n;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void quantize(uint8_t *bm, int npx, int swap_rb) {
+    uint32_t *pal = (uint32_t *)bm, col[256];
+    uint8_t *out = bm + 1024;
+    int used = 0, ncol = 1;
+    memset(hist, 0, sizeof hist);
+    for (int i = 0; i < npx; i++) if (cv.px[i] >> 24) hist[slot(cv.px[i])].n++;
+    for (int i = 0; i < HSIZE; i++) if (hist[i].used) order[used++] = (uint16_t)i;
+    qsort(order, used, sizeof *order, by_count);
+    col[0] = 0; /* index 0 is fully transparent */
+    /* The commonest colours first, keeping them apart so that rare text edges get entries too. */
+    static const int apart[] = { 300, 100, 30, 0 };
+    for (int pass = 0; pass < 4; pass++)
+        for (int k = 0; k < used && ncol < 256; k++) {
+            uint32_t c = hist[order[k]].c;
+            int j = 1;
+            while (j < ncol && distance(col[j], c) > apart[pass]) j++;
+            if (j == ncol) col[ncol++] = c;
         }
-        x += g->w;
+    for (int k = 0; k < used; k++) {
+        int best = 1, bd = 1 << 30;
+        for (int j = 1; j < ncol; j++) { int d = distance(col[j], hist[order[k]].c); if (d < bd) { bd = d; best = j; } }
+        hist[order[k]].idx = (uint8_t)best;
+    }
+    for (int i = 0; i < npx; i++) out[i] = cv.px[i] >> 24 ? hist[slot(cv.px[i])].idx : 0;
+    for (int j = 0; j < 256; j++) {
+        uint32_t c = j < ncol ? col[j] : 0;
+        if (swap_rb) c = (c & 0xFF00FF00) | ((c >> 16) & 255) | ((c & 255) << 16);
+        pal[j] = c;
     }
 }
 
 bool menu_visible(void) { return is_open; }
 
-void menu_render(uint8_t *bm, int swap_rb) {
-    static const uint32_t bgs[4] = { 0x07112A, 0x0C1B3C, 0x0E4AB0, 0x1A7CFF }, fgs[4] = { 0xFFFFFF, 0x60D0FF, 0x8FA0C0, 0x30E8B0 };
-    uint32_t *pal = (uint32_t *)bm;
-    memset(pal, 0, 1024);
-    for (int b = 0; b < 4; b++) for (int f = 0; f < 4; f++) for (int l = 0; l < 8; l++) {
-        uint32_t c = 0xFF000000;
-        for (int k = 0; k < 24; k += 8) c |= ((((fgs[f] >> k) & 255) * l + ((bgs[b] >> k) & 255) * (7 - l)) / 7) << k;
-        if (swap_rb) c = (c & 0xFF00FF00) | ((c >> 16) & 255) | ((c & 255) << 16);
-        pal[16 + b * 32 + f * 8 + l] = c;
-    }
-    pix = bm + 1024;
-    memset(pix, 0, PW * PH);
-    box(0, 0, PW, PH, 24, 3);
-    box(2, 2, PW - 4, PH - 4, 22, 0);
-    text(24, 14, "GYRO AIM", 0, 1);
-    text(336, 14, title, 0, 2);
+void menu_render(uint8_t *bm, uint8_t *scratch, int swap_rb, int lv, int *w, int *h) {
+    static char drawn[768];
+    char now[sizeof drawn];
+    level = lv < 0 ? 0 : lv >= MENU_LEVELS ? MENU_LEVELS - 1 : lv;
+    *w = (S(PW) + 15) & ~15;
+    *h = (S(PH) + 15) & ~15;
+    size_t size = 1024 + (size_t)*w * *h;
+
+    /* Redraw only when something shown has changed. */
     GyroProfile p = gyro_get_profile();
-    box(12, 50, PW - 24, 40, 12, 1); /* tabs, switched with L1 / R1 */
-    box(tab ? 244 : 80, 52, tab ? 204 : 172, 36, 10, 2);
-    text(24, 54, "L1", 1, 2);
-    text(128, 54, ru ? "Прицел" : "Scope", tab ? 1 : 2, tab ? 2 : 0);
-    text(256, 54, ru ? "Руль БЕТА" : "Steering BETA", tab ? 2 : 1, tab ? 0 : 2);
-    text(454, 54, "R1", 1, 2);
-    for (int k = 0; k < COUNT(tab); k++) {
-        int i = FIRST(tab) + k, y = 96 + k * 36, bg = i == sel ? 2 : 1;
-        box(12, y, PW - 24, 34, 12, bg);
-        text(24, y + 1, ru ? items[i].ru : items[i].en, bg, 0);
-        char v[32];
-        value(&p, i, v, sizeof v);
-        text(340, y + 1, v, bg, 1);
+    int n = snprintf(now, sizeof now, "%d %d %d %d %d %d %s", level, swap_rb, sel, tab, theme, ru, title);
+    for (int k = 0; k < COUNT(tab) && n < (int)sizeof now - 40; k++) {
+        now[n++] = '|';
+        value(&p, FIRST(tab) + k, now + n, 32);
+        n += (int)strlen(now + n);
     }
-    if (tab) {
-        text(24, 390, ru ? "Держите геймпад как руль" : "Hold the pad like a wheel", 0, 2);
-        text(24, 421, ru ? "и поворачивайте." : "and turn it.", 0, 2);
-        text(24, 462, ru ? "Включение руля выключает" : "Turning steering on", 0, 2);
-        text(24, 493, ru ? "прицел, и наоборот." : "turns aiming off.", 0, 2);
-        text(24, 540, ru ? "Бета-тест: пока возможны" : "Beta test: problems", 0, 1);
-        text(24, 571, ru ? "проблемы в работе." : "may occur for now.", 0, 1);
+    if (strcmp(now, drawn)) {
+        cv.px = (uint32_t *)(scratch + MENU_BM_MAX);
+        cv.w = *w;
+        cv.h = *h;
+        memset(cv.px, 0, (size_t)cv.w * cv.h * 4);
+        draw_panel();
+        quantize(scratch, cv.w * cv.h, swap_rb);
+        strcpy(drawn, now);
     }
-    text(24, 612, ru ? "↑↓ выбор   ←→ изменить" : "↑↓ select   ←→ change", 0, 2);
-    text(24, 646, ru ? "△ сброс   ○ сохранить и закрыть" : "△ reset   ○ save and close", 0, 2);
+    memcpy(bm, scratch, size);
 }
 
 static void save(void) {
@@ -233,19 +312,43 @@ static void save(void) {
 }
 
 /* Returns true while the menu owns the pad; the game then sees an idle controller. */
+/* Returns the buttons newly pressed in this sample and keeps `held` debounced.
+   A press is an edge between samples, not a time without one: slow or stuttering games poll
+   far apart. Old buffered samples and re-reads of a sample we blanked are skipped by their stamp. */
+static unsigned held;
+static unsigned pad_edges(const ScePadData *d, uint64_t wall) {
+    static uint64_t last_ts, fresh_at, up_since[32], hit_at[32];
+    uint64_t t = d->timestamp;
+    if (t > last_ts || last_ts - t > 5000000) { /* newer, or the clock restarted */
+        last_ts = t;
+        fresh_at = wall;
+    } else if (wall - fresh_at < 500000) {
+        return 0;
+    } else {
+        t = wall; /* stamps do not move on this system: fall back to the process clock */
+    }
+    unsigned hit = 0;
+    for (int i = 0; i < 32; i++) {
+        unsigned bit = 1u << i;
+        if (d->buttons & bit) {
+            up_since[i] = 0;
+            if (held & bit) continue;
+            held |= bit;
+            if (!hit_at[i] || t - hit_at[i] >= 120000) { hit |= bit; hit_at[i] = t; } /* contact bounce */
+        } else if (held & bit) {
+            if (!up_since[i]) up_since[i] = t;
+            else if (t - up_since[i] >= 24000) held &= ~bit; /* released for real */
+        }
+    }
+    return hit;
+}
+
 bool menu_step(ScePadData *d) {
     if (!enabled || !d->connected) return false;
     uint64_t now = sceKernelGetProcessTime();
-    /* A button counts as newly pressed only after 60 ms unseen: games that mix
-       buffered and live pad reads would otherwise toggle a switch twice. */
-    static uint64_t down_at[32];
-    unsigned b = d->buttons, hit = 0;
-    for (int i = 0; i < 32; i++) if (b & (1u << i)) {
-        if (now - down_at[i] > 60000) hit |= 1u << i;
-        down_at[i] = now;
-    }
+    unsigned hit = pad_edges(d, now), b = held;
     if (!is_open) {
-        if (wait_release) { if (b) goto swallow; wait_release = 0; return false; }
+        if (wait_release) { if (b | d->buttons) goto swallow; wait_release = 0; return false; }
         if ((b & combo) != combo) { since = 0; return false; }
         if (!since) since = now;
         if (now - since < hold_us) return false;

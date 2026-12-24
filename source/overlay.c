@@ -3,13 +3,15 @@
 #include <orbis/libkernel.h>
 #include <stdbool.h>
 #include <string.h>
+#include "menu.h"
 #include "osd8.h"
 
-#define PW 512
-#define PH 688
-#define BM_SZ (1024 + PW * PH)
 #define NBM 5
 #define LABEL 0xF000 /* between the tables and the bitmaps */
+#define BM_STEP ((MENU_BM_MAX + 0xFFF) & ~0xFFF)
+#define SCRATCH (0x10000 + (size_t)NBM * BM_STEP)
+#define MEM_SZ 0x400000
+_Static_assert(SCRATCH + MENU_SCRATCH <= MEM_SZ, "menu buffers");
 
 typedef struct { uint32_t format, tiling, aspect, width, height, pitch, option, reserved; } VoAttr;
 int32_t sceGnmSubmitCommandBuffers(uint32_t, void **, uint32_t *, void **, uint32_t *);
@@ -18,9 +20,6 @@ int32_t sceGnmSubmitAndFlipCommandBuffersForWorkload(uint32_t, uint32_t, void **
 int32_t sceVideoOutRegisterBuffers(int32_t, int32_t, void *const *, int32_t, const VoAttr *);
 int32_t sceVideoOutSubmitFlip(int32_t, int32_t, int32_t, int64_t);
 int neo_mode(void) __asm__("sceKernelIsNeoMode");
-
-bool menu_visible(void);
-void menu_render(uint8_t *bitmap, int swap_rb); /* 1024 bytes of palette, then PW*PH indices */
 
 HOOK_INIT(sceVideoOutRegisterBuffers);
 HOOK_INIT(sceVideoOutSubmitFlip);
@@ -56,13 +55,13 @@ static uint32_t build(uint32_t index, uint32_t **dcb, uint32_t done) { /* done !
     uint32_t dfmt = (attr.format >> 24) == 0x80 ? 10 : (attr.format >> 24) == 0x88 ? 9 : 0;
     if (!dfmt) return 0;
 
-    uint8_t *bm = mem + 0x10000 + (size_t)(frame_no % NBM) * ((BM_SZ + 0xFFF) & ~0xFFF);
+    uint8_t *bm = mem + 0x10000 + (size_t)(frame_no % NBM) * BM_STEP;
     uint32_t *tb = (uint32_t *)(mem + 0x1000 + (frame_no % 16) * 0x800), *p = tb + 0x100;
     frame_no++;
-    menu_render(bm, attr.format == 0x80002200);
+    int level = attr.width >= 1900 ? 2 : attr.width >= 1500 ? 1 : 0, pw, ph;
+    menu_render(bm, mem + SCRATCH, attr.format == 0x80002200, level, &pw, &ph);
 
-    uint32_t ss = attr.width >= 1900 ? 0 : attr.width >= 1500 ? 1 : 2, step = 256 + ss * 64;
-    uint32_t w = PW * 256 / step, h = PH * 256 / step, x0 = attr.width - w - 24, y0 = 24;
+    uint32_t ss = 0, w = pw, h = ph, x0 = attr.width - w - 24, y0 = 24; /* drawn at frame size: 1:1 */
     uint64_t img = (uint64_t)(uintptr_t)frames[index], tbl = (uint64_t)(uintptr_t)tb, pgm = (uint64_t)(uintptr_t)mem;
     uint32_t tile = attr.tiling == 0 ? 10 : 8;
 
@@ -75,9 +74,9 @@ static uint32_t build(uint32_t index, uint32_t **dcb, uint32_t done) { /* done !
     t[4] = (attr.pitch - 1) << 13;
     t[6] = neo_mode() && tile != 8 ? (1u << 24) : 0;
     make_v(tb + 128, bm, 1024);
-    make_v(tb + 132, bm + 1024, PW * PH);
+    make_v(tb + 132, bm + 1024, w * h);
     tb[138] = x0 | (ss << 12) | (y0 << 16);
-    tb[139] = (PW / 16) | ((PH / 16) << 8) | (255u << 16) | (2u << 24);
+    tb[139] = (w / 16) | ((h / 16) << 8) | (255u << 16) | (2u << 24);
 
     *dcb = p;
     EVENT(0x407); EVENT(0x410);         /* wait for the game's compute and pixel work */
@@ -156,8 +155,8 @@ static int32_t sceVideoOutSubmitFlip_hook(int32_t h, int32_t index, int32_t mode
 
 void overlay_load(void) {
     off_t phys = 0; void *addr = NULL;
-    if (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), 0x200000, 0x200000, 0, &phys) ||
-        sceKernelMapDirectMemory(&addr, 0x200000, 0x33, 0, phys, 0x200000)) return;
+    if (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), MEM_SZ, 0x200000, 0, &phys) ||
+        sceKernelMapDirectMemory(&addr, MEM_SZ, 0x33, 0, phys, 0x200000)) return;
     mem = addr;
     memcpy(mem, osd8_code, sizeof osd8_code);
     HOOK32(sceVideoOutRegisterBuffers);

@@ -15,6 +15,7 @@
 #include <orbis/AppInstUtil.h>
 #include "update.h"
 #include "certs.h"
+#include "sha256.h"
 
 
 #define API "https://api.github.com/repos/kiabi-design/Gyro-ps4/releases/latest"
@@ -24,8 +25,10 @@
 
 volatile int up_state, up_percent, up_error, up_step; /* step: 0 net, 1-4 install */
 char up_version[32];
-static char url[1024];
-static int http_ctx, tmpl, user_id;
+static char url[1024], want_sha[65];
+/* tmpl verifies certificates (release info); dl does not (the file, checked by hash). */
+static int http_ctx, tmpl, dl, user_id;
+int up_ssl;
 
 #define TRY(x) do { int r_ = (x); if (r_ < 0) { up_error = r_; return false; } } while (0)
 
@@ -46,12 +49,18 @@ static bool net_init(void) {
     sceHttpSetAutoRedirect(tmpl, 1);
     /* GitHub's download redirect sends ~5.5 KB of headers; the default limit is 5000. */
     sceHttpSetResponseHeaderMaxSize(tmpl, 64 * 1024);
+    TRY(dl = sceHttpCreateTemplate(http_ctx, "GyroAim-updater", 2, 1));
+    sceHttpSetAutoRedirect(dl, 1);
+    sceHttpSetResponseHeaderMaxSize(dl, 64 * 1024);
+    /* The console rejects the certificate of GitHub's download host. The file is
+       instead compared with the SHA-256 received over the verified connection. */
+    sceHttpsDisableOption(dl, 0x01 | 0x04 | 0x08 | 0x10 | 0x20);
     return done = true;
 }
 
 /* GET u into a file, or into buf (cap includes the terminator). */
-static bool get(const char *u, FILE *f, char *buf, size_t cap) {
-    int conn = sceHttpCreateConnectionWithURL(tmpl, u, false);
+static bool get(int t, const char *u, FILE *f, char *buf, size_t cap) {
+    int conn = sceHttpCreateConnectionWithURL(t, u, false);
     TRY(conn);
     bool ok = false;
     int req = sceHttpCreateRequestWithURL(conn, 0 /* GET */, u, 0);
@@ -59,7 +68,12 @@ static bool get(const char *u, FILE *f, char *buf, size_t cap) {
     else {
         int status = 0, r = sceHttpSendRequest(req, NULL, 0);
         if (r >= 0) r = sceHttpGetStatusCode(req, &status);
-        if (r < 0) up_error = r;
+        if (r < 0) {
+            int se = 0; unsigned detail = 0;
+            up_error = r;
+            sceHttpsGetSslError(req, &se, &detail);
+            up_ssl = (int)detail;
+        }
         else if (status != 200) up_error = status;
         else {
             int lentype = 0; size_t total = 0, have = 0;
@@ -102,14 +116,24 @@ static long vnum(const char *s) { /* "v1.2.3" -> 1002003 */
 static void *check_thread(void *arg) {
     static char json[256 * 1024];
     char tag[32], link[1024];
-    if (!net_init() || !get(API, NULL, json, sizeof json) || !json_str(json, "\"tag_name\"", tag, sizeof tag)) {
+    if (!net_init() || !get(tmpl, API, NULL, json, sizeof json) || !json_str(json, "\"tag_name\"", tag, sizeof tag)) {
         up_state = up_error == 404 ? UP_LATEST : UP_FAILED; /* 404: no releases yet */
         return arg;
     }
     url[0] = 0;
-    const char *p = json;
+    want_sha[0] = 0;
+    const char *p = json, *from = json;
     while ((p = json_str(p, "\"browser_download_url\"", link, sizeof link)))
-        if (strlen(link) > 4 && !strcmp(link + strlen(link) - 4, ".pkg")) { strcpy(url, link); break; }
+        if (strlen(link) > 4 && !strcmp(link + strlen(link) - 4, ".pkg")) {
+            strcpy(url, link);
+            char d[80]; /* this asset's "digest" sits before its download url */
+            const char *q = from;
+            while ((q = strstr(q, "\"digest\"")) && q < p) {
+                if (json_str(q, "\"digest\"", d, sizeof d) && !strncmp(d, "sha256:", 7) && strlen(d) == 71) strcpy(want_sha, d + 7);
+                q += 8;
+            }
+            break;
+        } else from = p;
     snprintf(up_version, sizeof up_version, "%s", tag + (*tag == 'v' || *tag == 'V'));
     up_state = url[0] && vnum(up_version) > vnum(APP_VERSION) ? UP_AVAILABLE : UP_LATEST;
     return arg;
@@ -121,7 +145,8 @@ static bool install(void) {
     mkdir("/data/GoldHEN", 0777);
     FILE *f = fopen(PKG ".part", "wb");
     if (!f) { up_error = -2; return false; }
-    bool ok = get(url, f, NULL, 0);
+    bool ok = want_sha[0] && get(dl, url, f, NULL, 0);
+    if (!want_sha[0]) up_error = -4; /* release has no checksum */
     if (fclose(f)) ok = false;
     char magic[4] = { 0 };
     size_t size = 0;
@@ -131,6 +156,8 @@ static bool install(void) {
         fclose(f);
     }
     if (!ok || memcmp(magic, "\x7f" "CNT", 4)) { remove(PKG ".part"); return false; }
+    char got[65];
+    if (!sha256_file(PKG ".part", got) || strcmp(got, want_sha)) { up_error = -5; remove(PKG ".part"); return false; }
     remove(PKG);
     if (rename(PKG ".part", PKG)) { up_error = -3; return false; }
 
@@ -176,7 +203,7 @@ static void *install_thread(void *arg) {
 
 static void start(void *(*fn)(void *), int state) {
     pthread_t t;
-    up_state = state; up_error = 0; up_percent = 0; up_step = 0;
+    up_state = state; up_error = 0; up_percent = 0; up_step = 0; up_ssl = 0;
     if (pthread_create(&t, NULL, fn, NULL)) up_state = UP_FAILED;
     else pthread_detach(t);
 }

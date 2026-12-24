@@ -300,7 +300,7 @@ static void up_text(char *b, int cap) {
     case UP_AVAILABLE: snprintf(b, cap, "%s %s", T("Install", "Установить"), up_version); break;
     case UP_DOWNLOADING: snprintf(b, cap, "%s %d%%", T("Downloading", "Загрузка"), up_percent); break;
     case UP_INSTALLING: snprintf(b, cap, "%s", T("Installing", "Установка")); break;
-    case UP_FAILED: snprintf(b, cap, "%s %d: 0x%X", T("Error, step", "Ошибка, шаг"), up_step, (unsigned)up_error); break;
+    case UP_FAILED: snprintf(b, cap, "%s %d: 0x%X / %X", T("Error, step", "Ошибка, шаг"), up_step, (unsigned)up_error, (unsigned)up_ssl); break;
     default: snprintf(b, cap, "%s", T("Check", "Проверить"));
     }
 }

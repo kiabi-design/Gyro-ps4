@@ -352,6 +352,7 @@ static void up_text(char *b, int cap) {
     case UP_AVAILABLE: snprintf(b, cap, "%s %s", T("Install", "Установить"), up_version); break;
     case UP_DOWNLOADING: snprintf(b, cap, "%s %d%%", T("Downloading", "Загрузка"), up_percent); break;
     case UP_INSTALLING: snprintf(b, cap, "%s", T("Installing", "Установка")); break;
+    case UP_SAVED: snprintf(b, cap, "%s", T("Downloaded", "Скачано")); break;
     case UP_FAILED: snprintf(b, cap, "%s %d: 0x%X / %X", T("Error, step", "Ошибка, шаг"), up_step, (unsigned)up_error, (unsigned)up_ssl); break;
     default: snprintf(b, cap, "%s", T("Check", "Проверить"));
     }
@@ -362,10 +363,15 @@ static void draw_popup(void) {
     grad(460, 340, 1000, 340, 24, TH->panel, TH->panel, TH->accent_edge, 2.0f);
     snprintf(b, sizeof b, "%s %s", T("Update available:", "Доступно обновление:"), up_version);
     if (up_state == UP_DOWNLOADING || up_state == UP_FAILED) up_text(b, sizeof b);
+    if (up_state == UP_SAVED) snprintf(b, sizeof b, "%s", T("Downloaded, not installed", "Скачано, не установлено"));
     if (up_state == UP_INSTALLING) snprintf(b, sizeof b, "%s", T("Installing, the app will close", "Установка, приложение закроется"));
     text(500, 380, b, 0, 0xFFFFFFFF, 1440);
     if (up_state == UP_INSTALLING) text(500, 450, T("Reopen it after the notification", "Откройте после уведомления"), 0, 0xFFD0DCF0, 1440);
-    if (up_state == UP_FAILED) text(500, 450, T("Install the PKG from the GitHub release", "Установите PKG из релиза на GitHub"), 0, 0xFFD0DCF0, 1440);
+    if (up_state == UP_SAVED) {
+        text(500, 450, T("Enable PayLoader Server in GoldHEN settings, or install by hand:", "Включите PayLoader Server в GoldHEN или установите вручную:"), 0, 0xFFD0DCF0, 1440);
+        text(500, 510, "/data/pkg/GyroAim_update.pkg", 0, 0xFFD0DCF0, 1440);
+    }
+    if (up_state == UP_FAILED) text(500, 450, T("Log: /data/GoldHEN/gyro_update.log", "Лог: /data/GoldHEN/gyro_update.log"), 0, 0xFFD0DCF0, 1440);
     text(500, 590, up_state == UP_INSTALLING ? "" : up_state == UP_AVAILABLE ? T("✕ Install     ○ Later", "✕ Установить     ○ Позже") : up_state == UP_DOWNLOADING ? T("Please wait", "Подождите") : T("○ Close", "○ Закрыть"), 0, 0xFF60D0FF, 1440);
 }
 static void draw_settings(void) {
@@ -670,8 +676,8 @@ int main(void) {
         sceVideoOutSubmitFlip(video, buf, 1, 0);
         while (sceVideoOutIsFlipPending(video) > 0) sceKernelUsleep(2000);
         buf ^= 1;
-        if (up_state == UP_INSTALLING) { /* the system installs; get out of its way */
-            sceKernelUsleep(3000000);
+        if (up_state == UP_INSTALLING) { /* the helper waits for this process to end */
+            sceKernelUsleep(2000000);
             jbc_set_cred(sandbox);
             sceSystemServiceLoadExec("exit", NULL);
             for (;;) sceKernelUsleep(100000);

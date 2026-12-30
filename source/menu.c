@@ -343,10 +343,29 @@ static unsigned pad_edges(const ScePadData *d, uint64_t wall) {
     return hit;
 }
 
+/* L3+R3 pressed twice in a row swaps the gyro between aiming and the wheel. It lasts until
+   the game is closed; if the gyro is switched off altogether, it stays off. */
+static void mode_shortcut(unsigned b, uint64_t now) {
+    static uint64_t first_tap;
+    static bool armed = true; /* both buttons were up since the last press */
+    if (!(b & MODE_COMBO)) { armed = true; return; }
+    if (!armed || (b & MODE_COMBO) != MODE_COMBO) return;
+    armed = false;
+    if (!first_tap || now - first_tap > MODE_TAP_US) { first_tap = now; return; }
+    first_tap = 0;
+    GyroProfile p = gyro_get_profile();
+    if (!p.enabled && !p.steer_enabled) return;
+    p.steer_enabled = !p.steer_enabled;
+    p.enabled = !p.steer_enabled;
+    gyro_set_profile(&p);
+}
+
 bool menu_step(ScePadData *d) {
-    if (!enabled || !d->connected) return false;
+    if (!d->connected) return false;
     uint64_t now = sceKernelGetProcessTime();
     unsigned hit = pad_edges(d, now), b = held;
+    if (!is_open) mode_shortcut(b, now); /* works with the menu disabled too */
+    if (!enabled) return false;
     if (!is_open) {
         if (wait_release) { if (b | d->buttons) goto swallow; wait_release = 0; return false; }
         if ((b & combo) != combo) { since = 0; return false; }

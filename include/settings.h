@@ -28,5 +28,7 @@
 #define DEF_STEER_ANTI      10.0f  /* percent of stick travel, skips the game's dead zone */
 #define DEF_STEER_INVERT    0
 #define MENU_COMBO          0x0F00 /* L1+R1+L2+R2 */
+#define MODE_COMBO          0x0006 /* L3+R3 twice: switch between aiming and steering */
+#define MODE_TAP_US         600000ULL /* longest time between the two presses */
 #define DEF_HOLD_MS         1500   /* 0 = open instantly */
 #define MAX_HOLD_MS         5000
